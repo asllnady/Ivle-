@@ -90,11 +90,8 @@ CREATE TABLE IF NOT EXISTS app_migrations (name text PRIMARY KEY, applied_at tim
 DO $$
 BEGIN
  IF NOT EXISTS (SELECT 1 FROM app_migrations WHERE name='2026-12-school-owned-empty-curriculum') THEN
-   DELETE FROM student_questions;
-   DELETE FROM books;
-   DELETE FROM teacher_assignments WHERE NOT EXISTS (
-     SELECT 1 FROM teacher_assignment_grades ag WHERE ag.assignment_id=teacher_assignments.id
-   );
+   -- Preserve existing school curriculum, lessons, and student questions.
+   -- This migration is intentionally non-destructive.
    UPDATE users u SET section=en.section
    FROM enrollments en
    WHERE u.role='student' AND u.section IS NULL AND en.student_id=u.id AND en.school_id=u.school_id
