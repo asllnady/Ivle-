@@ -1,0 +1,110 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+
+const [server, schema] = await Promise.all([
+  readFile(new URL('../src/server.js', import.meta.url), 'utf8'),
+  readFile(new URL('../src/schema.js', import.meta.url), 'utf8')
+]);
+
+function route(method, path) {
+  const line = server.split('\n').find((value) => value.includes(`app.${method}('${path}'`));
+  assert.ok(line, `route not found: ${method} ${path}`);
+  return line;
+}
+
+test('legacy AI endpoints and school-admin unit mutation routes stay disabled', () => {
+  for (const path of [
+    '/api/student/chat',
+    '/api/teacher/assistant',
+    '/api/teacher/questions',
+    '/api/student/questions'
+  ]) assert.equal(server.includes(`'${path}'`), false, `legacy route remains: ${path}`);
+
+  for (const method of ['post', 'put', 'delete']) {
+    assert.equal(server.includes(`app.${method}('/api/books/:id/units'`), false);
+    assert.equal(server.includes(`app.${method}('/api/books/:id/units/:unitId'`), false);
+  }
+});
+
+test('only the assigned teacher can create units for the exact grade and section', () => {
+  const line = route('post', '/api/teacher/assignments/:id/units');
+  assert.match(line, /auth,allow\('teacher'\)/);
+  for (const condition of [
+    'ta.school_id=$2',
+    'ta.teacher_id=$3',
+    "ta.status='active'",
+    "ag.status='active'",
+    'ag.grade=$4',
+    'ag.section IS NOT DISTINCT FROM $5'
+  ]) assert.ok(line.includes(condition), `teacher unit scope missing: ${condition}`);
+});
+
+test('student lesson reads require active enrollment and active exact assignment', () => {
+  for (const path of ['/api/student/lessons', '/api/student/lessons/:id']) {
+    const line = route('get', path);
+    for (const condition of [
+      'en.status=\'active\'',
+      'en.section IS NOT DISTINCT FROM s.section',
+      "ag.status='active'",
+      "ta.status='active'",
+      'ta.school_id=s.school_id',
+      's.status=\'published\''
+    ]) assert.ok(line.includes(condition), `student lesson scope missing in ${path}: ${condition}`);
+  }
+});
+
+test('student message history is blocked when class assignment is inactive', () => {
+  const line = route('get', '/api/student/lessons/:id/messages');
+  assert.match(line, /auth,allow\('student'\)/);
+  for (const condition of [
+    'en.status=\'active\'',
+    "ag.status='active'",
+    "ta.status='active'",
+    'ta.school_id=s.school_id',
+    'c.student_id=$2',
+    'c.school_id=$3'
+  ]) assert.ok(line.includes(condition), `message history scope missing: ${condition}`);
+});
+
+test('student homework list, detail and submit are scoped to the active assigned section', () => {
+  for (const path of ['/api/student/homework', '/api/student/homework/:id', '/api/student/homework/:id/submit']) {
+    const method = path.endsWith('/submit') ? 'post' : 'get';
+    const line = route(method, path);
+    for (const condition of [
+      "ag.status='active'",
+      "ta.status='active'",
+      'ta.school_id=s.school_id',
+      'en.status=\'active\'',
+      's.section IS NOT DISTINCT FROM su.section'
+    ]) assert.ok(line.includes(condition), `homework scope missing in ${path}: ${condition}`);
+  }
+});
+
+test('a reviewed homework submission cannot be overwritten by another student submission', () => {
+  const line = route('post', '/api/student/homework/:id/submit');
+  assert.ok(line.includes("WHERE homework_submissions.status<>'reviewed'"));
+  assert.ok(line.includes("homework_already_reviewed"));
+});
+
+test('teacher homework review is limited to the owning school and teacher', () => {
+  const line = route('post', '/api/teacher/homework/submissions/:id/review');
+  assert.match(line, /auth,allow\('teacher'\)/);
+  assert.ok(line.includes('h.school_id=$5'));
+  assert.ok(line.includes('h.teacher_id=$3'));
+});
+
+test('database schema preserves school, lesson, homework and submission ownership constraints', () => {
+  for (const table of [
+    'lesson_conversations',
+    'lesson_messages',
+    'lesson_schedule',
+    'lesson_homework',
+    'homework_questions',
+    'homework_submissions',
+    'homework_answers'
+  ]) assert.ok(schema.includes(`CREATE TABLE IF NOT EXISTS ${table}`), `missing table: ${table}`);
+  assert.ok(schema.includes('UNIQUE(homework_id,student_id)'));
+  assert.ok(schema.includes('UNIQUE(submission_id,question_id)'));
+  assert.ok(schema.includes('school_id uuid NOT NULL REFERENCES schools(id)'));
+});
