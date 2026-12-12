@@ -15,4 +15,10 @@ CREATE TABLE IF NOT EXISTS school_curriculum_settings (id uuid PRIMARY KEY DEFAU
 CREATE TABLE IF NOT EXISTS student_questions (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), school_id uuid NOT NULL REFERENCES schools(id) ON DELETE CASCADE, student_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE, book_id uuid REFERENCES books(id) ON DELETE SET NULL, unit_id uuid REFERENCES units(id) ON DELETE SET NULL, page_number int, question_text text NOT NULL, ai_answer text, teacher_reply text, status text NOT NULL DEFAULT 'answered_by_ai' CHECK(status IN ('answered_by_ai','needs_teacher','reviewed_by_teacher')), created_at timestamptz NOT NULL DEFAULT now());
 CREATE INDEX IF NOT EXISTS idx_questions_school_status ON student_questions(school_id,status,created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_questions_student ON student_questions(student_id,created_at DESC);
+ALTER TABLE books ADD COLUMN IF NOT EXISTS pdf_path text;
+ALTER TABLE books ADD COLUMN IF NOT EXISTS pdf_filename text;
+ALTER TABLE books ADD COLUMN IF NOT EXISTS pdf_pages int NOT NULL DEFAULT 0;
+ALTER TABLE books ADD COLUMN IF NOT EXISTS pdf_uploaded_at timestamptz;
+ALTER TABLE lessons_chunks ADD COLUMN IF NOT EXISTS source_type text NOT NULL DEFAULT 'manual';
+CREATE INDEX IF NOT EXISTS idx_chunks_source_type ON lessons_chunks(book_id,source_type);
 `;
