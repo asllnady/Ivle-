@@ -107,4 +107,32 @@ ALTER TABLE teacher_assignment_grades DROP CONSTRAINT IF EXISTS teacher_assignme
 CREATE UNIQUE INDEX IF NOT EXISTS uq_assignment_grade_book_section
  ON teacher_assignment_grades(assignment_id,grade,book_id,COALESCE(section,''));
 CREATE INDEX IF NOT EXISTS idx_books_school_subject_grade ON books(school_id,subject,grade);
+-- Additive security hardening for teacher-to-class assignments.
+-- Existing rows are preserved; the NOT VALID foreign key checks new writes
+-- while allowing a later data audit before full validation.
+CREATE INDEX IF NOT EXISTS idx_enrollments_student_scope
+ ON enrollments(school_id,student_id,grade,section,status);
+CREATE INDEX IF NOT EXISTS idx_assignment_grade_scope
+ ON teacher_assignment_grades(assignment_id,book_id,grade,section,status);
+CREATE INDEX IF NOT EXISTS idx_sessions_student_scope
+ ON teacher_lesson_sessions(school_id,grade,section,status,updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_sessions_assignment_teacher
+ ON teacher_lesson_sessions(assignment_id,school_id,teacher_id);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_teacher_assignments_scope_identity
+ ON teacher_assignments(id,school_id,teacher_id);
+DO $
+BEGIN
+ IF NOT EXISTS (
+   SELECT 1 FROM pg_constraint
+   WHERE conname='fk_lesson_session_assignment_scope'
+     AND conrelid='teacher_lesson_sessions'::regclass
+ ) THEN
+   ALTER TABLE teacher_lesson_sessions
+    ADD CONSTRAINT fk_lesson_session_assignment_scope
+    FOREIGN KEY (assignment_id,school_id,teacher_id)
+    REFERENCES teacher_assignments(id,school_id,teacher_id)
+    NOT VALID;
+ END IF;
+END $;
+
 `;
