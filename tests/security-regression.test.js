@@ -98,6 +98,15 @@ test('teacher homework review is limited to the owning school and teacher', () =
   assert.ok(line.includes('h.teacher_id=$3'));
 });
 
+
+test('legacy books receive an unambiguous school owner before the not-null migration', () => {
+  assert.ok(schema.includes('FROM teacher_book_assignments'));
+  assert.ok(schema.includes('HAVING COUNT(DISTINCT school_id) = 1'));
+  assert.ok(schema.includes('b.created_by = u.id'));
+  assert.ok(schema.includes('School ownership migration stopped'));
+  assert.ok(schema.indexOf('School ownership migration stopped') < schema.indexOf('ALTER TABLE books ALTER COLUMN school_id SET NOT NULL'));
+});
+
 test('database schema preserves school, lesson, homework and submission ownership constraints', () => {
   for (const table of [
     'lesson_conversations',
