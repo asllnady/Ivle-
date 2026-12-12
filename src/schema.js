@@ -100,6 +100,7 @@ CREATE TABLE IF NOT EXISTS app_migrations (name text PRIMARY KEY, applied_at tim
 DO $$
 BEGIN
  IF NOT EXISTS (SELECT 1 FROM app_migrations WHERE name='2026-12-school-owned-empty-curriculum') THEN
+   DELETE FROM student_questions;
    DELETE FROM books;
    DELETE FROM teacher_assignments WHERE NOT EXISTS (
      SELECT 1 FROM teacher_assignment_grades ag WHERE ag.assignment_id=teacher_assignments.id
