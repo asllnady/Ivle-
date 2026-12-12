@@ -1,4 +1,4 @@
-name: Validate
+name: Validate platform changes
 on:
   pull_request:
     branches: [main]
