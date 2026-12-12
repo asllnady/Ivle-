@@ -134,6 +134,42 @@ BEGIN
    INSERT INTO app_migrations(name) VALUES('2026-12-school-owned-empty-curriculum');
  END IF;
 END $$;
+-- Backfill legacy global books only when ownership is unambiguous.
+UPDATE books b
+SET school_id = owners.school_id
+FROM (
+  SELECT book_id, MIN(school_id::text)::uuid AS school_id
+  FROM teacher_book_assignments
+  GROUP BY book_id
+  HAVING COUNT(DISTINCT school_id) = 1
+) owners
+WHERE b.id = owners.book_id AND b.school_id IS NULL;
+
+-- For books without a legacy assignment, the creator's school is a safe fallback.
+UPDATE books b
+SET school_id = u.school_id
+FROM users u
+WHERE b.id = b.id
+  AND b.school_id IS NULL
+  AND b.created_by = u.id
+  AND u.school_id IS NOT NULL
+  AND NOT EXISTS (
+    SELECT 1 FROM teacher_book_assignments tba
+    WHERE tba.book_id = b.id
+    GROUP BY tba.book_id
+    HAVING COUNT(DISTINCT tba.school_id) > 1
+  );
+
+DO $
+DECLARE unresolved_count integer;
+BEGIN
+  SELECT COUNT(*) INTO unresolved_count FROM books WHERE school_id IS NULL;
+  IF unresolved_count > 0 THEN
+    RAISE EXCEPTION
+      'School ownership migration stopped: % legacy book(s) have no unambiguous school. Resolve shared or orphaned book ownership before retrying.',
+      unresolved_count;
+  END IF;
+END $;
 ALTER TABLE books ALTER COLUMN school_id SET NOT NULL;
 ALTER TABLE teacher_assignment_grades DROP CONSTRAINT IF EXISTS teacher_assignment_grades_assignment_id_grade_book_id_key;
 CREATE UNIQUE INDEX IF NOT EXISTS uq_assignment_grade_book_section
