@@ -167,4 +167,56 @@ BEGIN
  END IF;
 END $migration$;
 
+
+-- Homework is scoped to the exact lesson, teacher assignment, and school.
+CREATE TABLE IF NOT EXISTS lesson_homework (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+ school_id uuid NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+ lesson_id uuid NOT NULL REFERENCES teacher_lesson_sessions(id) ON DELETE CASCADE,
+ assignment_id uuid NOT NULL REFERENCES teacher_assignments(id) ON DELETE CASCADE,
+ teacher_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ title text NOT NULL CHECK(length(trim(title)) BETWEEN 1 AND 240),
+ instructions text NOT NULL DEFAULT '',
+ due_at timestamptz,
+ status text NOT NULL DEFAULT 'draft' CHECK(status IN ('draft','published')),
+ created_at timestamptz NOT NULL DEFAULT now(),
+ updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_homework_lesson_scope ON lesson_homework(school_id,lesson_id,status,due_at);
+CREATE INDEX IF NOT EXISTS idx_homework_teacher_scope ON lesson_homework(school_id,teacher_id,created_at DESC);
+CREATE TABLE IF NOT EXISTS homework_questions (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+ homework_id uuid NOT NULL REFERENCES lesson_homework(id) ON DELETE CASCADE,
+ question_text text NOT NULL CHECK(length(trim(question_text)) BETWEEN 1 AND 3000),
+ question_type text NOT NULL DEFAULT 'text' CHECK(question_type IN ('text','multiple_choice')),
+ options jsonb NOT NULL DEFAULT '[]'::jsonb,
+ position integer NOT NULL DEFAULT 1 CHECK(position > 0),
+ created_at timestamptz NOT NULL DEFAULT now(),
+ UNIQUE(homework_id,position)
+);
+CREATE TABLE IF NOT EXISTS homework_submissions (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+ homework_id uuid NOT NULL REFERENCES lesson_homework(id) ON DELETE CASCADE,
+ school_id uuid NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+ student_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ status text NOT NULL DEFAULT 'submitted' CHECK(status IN ('submitted','reviewed')),
+ submitted_at timestamptz NOT NULL DEFAULT now(),
+ score numeric(7,2),
+ feedback text NOT NULL DEFAULT '',
+ graded_by uuid REFERENCES users(id) ON DELETE SET NULL,
+ graded_at timestamptz,
+ UNIQUE(homework_id,student_id)
+);
+CREATE INDEX IF NOT EXISTS idx_homework_submissions_student ON homework_submissions(school_id,student_id,submitted_at DESC);
+CREATE TABLE IF NOT EXISTS homework_answers (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+ submission_id uuid NOT NULL REFERENCES homework_submissions(id) ON DELETE CASCADE,
+ question_id uuid NOT NULL REFERENCES homework_questions(id) ON DELETE CASCADE,
+ answer_text text NOT NULL DEFAULT '',
+ created_at timestamptz NOT NULL DEFAULT now(),
+ updated_at timestamptz NOT NULL DEFAULT now(),
+ UNIQUE(submission_id,question_id)
+);
+CREATE INDEX IF NOT EXISTS idx_homework_questions_order ON homework_questions(homework_id,position);
+
 `;
