@@ -47,12 +47,56 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     assert.equal(health.status, 200, 'application must be ready before integration tests');
 
     const schoolA = await addSchool('Integration School A ' + randomUUID());
+    const enrollmentFailureSuffix = randomUUID().replaceAll('-', '');
+    const enrollmentFailureFunction = 'test_fail_enrollment_' + enrollmentFailureSuffix;
+    const enrollmentFailureTrigger = 'test_fail_enrollment_trigger_' + enrollmentFailureSuffix;
+    await pool.query(`CREATE FUNCTION ${enrollmentFailureFunction}() RETURNS trigger LANGUAGE plpgsql AS $ BEGIN IF NEW.grade = 'INTEGRATION_FAIL_ENROLLMENT' THEN RAISE EXCEPTION 'forced enrollment failure'; END IF; RETURN NEW; END $`);
+    await pool.query(`CREATE TRIGGER ${enrollmentFailureTrigger} BEFORE INSERT ON enrollments FOR EACH ROW EXECUTE FUNCTION ${enrollmentFailureFunction}()`);
+
     const schoolB = await addSchool('Integration School B ' + randomUUID());
     const teacherA = await addUser(schoolA, 'Teacher A ' + randomUUID(), 'teacher');
     const studentA = await addUser(schoolA, 'Student A ' + randomUUID(), 'student', 'Grade 6', 'A');
     const studentB = await addUser(schoolA, 'Student B ' + randomUUID(), 'student', 'Grade 6', 'B');
     const teacherB = await addUser(schoolB, 'Teacher B ' + randomUUID(), 'teacher');
     const studentC = await addUser(schoolB, 'Student C ' + randomUUID(), 'student', 'Grade 6', 'A');
+
+    const schoolAdminA = await addUser(schoolA, 'School Admin A ' + randomUUID(), 'school_admin');
+    const newStudentLogin = 'new-student-' + randomUUID();
+    const newStudent = await request('/api/users', schoolAdminA, 'POST', {
+      full_name: 'Atomic Student', login_id: newStudentLogin, role: 'student',
+      grade: 'Grade 7', section: 'C', academic_year: '2026-2027'
+    });
+    assert.equal(newStudent.status, 201, 'student account and enrollment are created together');
+    const newStudentEnrollment = await pool.query(
+      'SELECT school_id,grade,section,academic_year FROM enrollments WHERE student_id=$1',
+      [newStudent.data.id]
+    );
+    assert.equal(newStudentEnrollment.rowCount, 1);
+    assert.equal(newStudentEnrollment.rows[0].school_id, schoolA);
+    assert.equal(newStudentEnrollment.rows[0].grade, 'Grade 7');
+    assert.equal(newStudentEnrollment.rows[0].section, 'C');
+
+    const rollbackLogin = 'rollback-student-' + randomUUID();
+    const rollbackResponse = await request('/api/users', schoolAdminA, 'POST', {
+      full_name: 'Must Roll Back', login_id: rollbackLogin, role: 'student',
+      grade: 'INTEGRATION_FAIL_ENROLLMENT', section: 'X'
+    });
+    assert.equal(rollbackResponse.status, 409, 'enrollment failure rejects student creation');
+    const rolledBackUser = await pool.query('SELECT id FROM users WHERE login_id=$1', [rollbackLogin]);
+    assert.equal(rolledBackUser.rowCount, 0, 'failed enrollment must not leave an orphan student account');
+
+    const csvGoodLogin = 'csv-good-' + randomUUID();
+    const csvBadLogin = 'csv-bad-' + randomUUID();
+    const csvImport = await request('/api/users/import-csv', schoolAdminA, 'POST', {
+      academic_year: '2026-2027',
+      csv: 'full_name,login_id,grade,section\\nCSV Good,' + csvGoodLogin + ',Grade 8,A\\nCSV Bad,' + csvBadLogin + ',INTEGRATION_FAIL_ENROLLMENT,B'
+    });
+    assert.equal(csvImport.status, 201);
+    assert.equal(csvImport.data.created_count, 1, 'valid CSV row is committed');
+    assert.equal(csvImport.data.failed_count, 1, 'failed CSV row is reported');
+    assert.equal((await pool.query('SELECT id FROM users WHERE login_id=$1', [csvGoodLogin])).rowCount, 1);
+    assert.equal((await pool.query('SELECT id FROM users WHERE login_id=$1', [csvBadLogin])).rowCount, 0,
+      'failed CSV enrollment must roll back its student account');
 
     for (const student of [studentA, studentB, studentC]) {
       await pool.query(
@@ -185,6 +229,10 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     });
     assert.equal(overwrite.status, 409, 'a reviewed submission must not be overwritten');
   } finally {
+    if (typeof enrollmentFailureTrigger !== 'undefined') {
+      await pool.query(`DROP TRIGGER IF EXISTS ${enrollmentFailureTrigger} ON enrollments`).catch(() => {});
+      await pool.query(`DROP FUNCTION IF EXISTS ${enrollmentFailureFunction}()`).catch(() => {});
+    }
     for (const schoolId of createdSchoolIds) {
       await pool.query('DELETE FROM schools WHERE id=$1', [schoolId]).catch(() => {});
     }
