@@ -69,6 +69,14 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
       'INSERT INTO books(school_id,title,subject,grade,created_by) VALUES($1,$2,$3,$4,$5) RETURNING id',
       [schoolB, 'Integration Math B', 'Mathematics', 'Grade 6', teacherB.id]
     )).rows[0].id;
+    const unitA = (await pool.query(
+      'INSERT INTO units(book_id,unit_number,title) VALUES($1,$2,$3) RETURNING id',
+      [bookA, 1, 'Book A Unit']
+    )).rows[0].id;
+    const unitB = (await pool.query(
+      'INSERT INTO units(book_id,unit_number,title) VALUES($1,$2,$3) RETURNING id',
+      [bookB, 1, 'Book B Unit']
+    )).rows[0].id;
 
     const assignmentA = (await pool.query(
       'INSERT INTO teacher_assignments(school_id,teacher_id,subject) VALUES($1,$2,$3) RETURNING id',
@@ -122,6 +130,20 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     assert.equal((await request('/api/teacher/lessons/' + lessonA + '/schedule', teacherB, 'POST', {
       scheduled_at: scheduledAt
     })).status, 404, 'a teacher from another school cannot schedule this lesson');
+
+    assert.equal((await request('/api/teacher/curriculum', teacherA, 'PUT', {
+      book_id: bookA, active_unit_id: unitB, teacher_guidance: 'Must reject foreign-book unit'
+    })).status, 400, 'teacher cannot select a unit belonging to another book');
+    assert.equal((await request('/api/teacher/curriculum', teacherA, 'PUT', {
+      book_id: bookA, active_unit_id: unitA, teacher_guidance: 'Valid unit'
+    })).status, 200, 'teacher can select a unit belonging to the assigned book');
+
+    await pool.query('UPDATE users SET is_active=false WHERE id=$1', [teacherA.id]);
+    assert.equal((await request('/api/me', teacherA)).status, 401, 'disabled account cannot keep using an existing token');
+    await pool.query('UPDATE users SET is_active=true WHERE id=$1', [teacherA.id]);
+    await pool.query('UPDATE schools SET status=\'suspended\' WHERE id=$1', [schoolA]);
+    assert.equal((await request('/api/me', teacherA)).status, 403, 'users cannot access a suspended school');
+    await pool.query('UPDATE schools SET status=\'active\' WHERE id=$1', [schoolA]);
 
     const homeworkA = await request('/api/teacher/lessons/' + lessonA + '/homework', teacherA, 'POST', {
       title: 'Section A homework', instructions: 'Answer the question', status: 'published',
