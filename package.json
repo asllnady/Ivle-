@@ -6,7 +6,8 @@
   "scripts": {
     "start": "node src/server.js",
     "check": "node --check src/server.js && node --check public/app.js && node --check public/classroom.js",
-    "test": "node --test"
+    "test": "node --test",
+    "test:integration": "node --test tests/postgres.integration.test.js"
   },
   "engines": {
     "node": ">=22"
