@@ -1,0 +1,160 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import pg from 'pg';
+import jwt from 'jsonwebtoken';
+
+const enabled = process.env.RUN_POSTGRES_INTEGRATION === '1';
+test('PostgreSQL integration: schools, sections, lessons, messaging and homework stay isolated', { skip: !enabled }, async () => {
+  assert.ok(process.env.DATABASE_URL, 'DATABASE_URL is required');
+  assert.ok(process.env.JWT_SECRET, 'JWT_SECRET is required');
+  const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
+  const base = process.env.TEST_BASE_URL || 'http://127.0.0.1:8000';
+  const createdSchoolIds = [];
+  const token = (user) => jwt.sign({
+    sub: user.id, role: user.role, school_id: user.school_id,
+    grade: user.grade ?? null, section: user.section ?? null,
+    must_change_password: false
+  }, process.env.JWT_SECRET, { expiresIn: '1h', issuer: 'unified-learning-platform' });
+  const request = async (path, user, method = 'GET', body) => {
+    const response = await fetch(base + path, {
+      method,
+      headers: {
+        authorization: 'Bearer ' + token(user),
+        ...(body === undefined ? {} : { 'content-type': 'application/json' })
+      },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) })
+    });
+    const text = await response.text();
+    let data;
+    try { data = text ? JSON.parse(text) : null; } catch { data = text; }
+    return { status: response.status, data };
+  };
+  const addUser = async (schoolId, name, role, grade = null, section = null) => {
+    const r = await pool.query(
+      'INSERT INTO users(school_id,full_name,login_id,password_hash,role,grade,section,must_change_password) VALUES($1,$2,$3,$4,$5,$6,$7,false) RETURNING id,school_id,role,grade,section',
+      [schoolId, name, name.toLowerCase().replace(/[^a-z0-9]/g, '') + '-' + crypto.randomUUID(), 'integration-test-hash', role, grade, section]
+    );
+    return r.rows[0];
+  };
+  const addSchool = async (name) => {
+    const r = await pool.query('INSERT INTO schools(name) VALUES($1) RETURNING id', [name]);
+    createdSchoolIds.push(r.rows[0].id);
+    return r.rows[0].id;
+  };
+  try {
+    const health = await fetch(base + '/health');
+    assert.equal(health.status, 200, 'application must be ready before integration tests');
+
+    const schoolA = await addSchool('Integration School A ' + crypto.randomUUID());
+    const schoolB = await addSchool('Integration School B ' + crypto.randomUUID());
+    const teacherA = await addUser(schoolA, 'Teacher A ' + crypto.randomUUID(), 'teacher');
+    const studentA = await addUser(schoolA, 'Student A ' + crypto.randomUUID(), 'student', 'Grade 6', 'A');
+    const studentB = await addUser(schoolA, 'Student B ' + crypto.randomUUID(), 'student', 'Grade 6', 'B');
+    const teacherB = await addUser(schoolB, 'Teacher B ' + crypto.randomUUID(), 'teacher');
+    const studentC = await addUser(schoolB, 'Student C ' + crypto.randomUUID(), 'student', 'Grade 6', 'A');
+
+    for (const student of [studentA, studentB, studentC]) {
+      await pool.query(
+        'INSERT INTO enrollments(school_id,student_id,grade,section,academic_year,status) VALUES($1,$2,$3,$4,$5,$6)',
+        [student.school_id, student.id, student.grade, student.section, '2026-2027', 'active']
+      );
+    }
+
+    const bookA = (await pool.query(
+      'INSERT INTO books(school_id,title,subject,grade,created_by) VALUES($1,$2,$3,$4,$5) RETURNING id',
+      [schoolA, 'Integration Math A', 'Mathematics', 'Grade 6', teacherA.id]
+    )).rows[0].id;
+    const bookB = (await pool.query(
+      'INSERT INTO books(school_id,title,subject,grade,created_by) VALUES($1,$2,$3,$4,$5) RETURNING id',
+      [schoolB, 'Integration Math B', 'Mathematics', 'Grade 6', teacherB.id]
+    )).rows[0].id;
+
+    const assignmentA = (await pool.query(
+      'INSERT INTO teacher_assignments(school_id,teacher_id,subject) VALUES($1,$2,$3) RETURNING id',
+      [schoolA, teacherA.id, 'Mathematics']
+    )).rows[0].id;
+    const assignmentB = (await pool.query(
+      'INSERT INTO teacher_assignments(school_id,teacher_id,subject) VALUES($1,$2,$3) RETURNING id',
+      [schoolB, teacherB.id, 'Mathematics']
+    )).rows[0].id;
+    for (const [assignment, book, section] of [
+      [assignmentA, bookA, 'A'], [assignmentA, bookA, 'B'], [assignmentB, bookB, 'A']
+    ]) {
+      await pool.query(
+        'INSERT INTO teacher_assignment_grades(assignment_id,grade,section,book_id,status) VALUES($1,$2,$3,$4,$5)',
+        [assignment, 'Grade 6', section, book, 'active']
+      );
+    }
+
+    const addLesson = async (school, teacher, assignment, book, section, title) => (await pool.query(
+      'INSERT INTO teacher_lesson_sessions(school_id,teacher_id,assignment_id,grade,section,book_id,title,lesson_title,status,lesson_content) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id',
+      [school, teacher, assignment, 'Grade 6', section, book, 'Lesson', title, 'published', 'Integration lesson body']
+    )).rows[0].id;
+    const lessonA = await addLesson(schoolA, teacherA.id, assignmentA, bookA, 'A', 'Section A lesson');
+    const lessonB = await addLesson(schoolA, teacherA.id, assignmentA, bookA, 'B', 'Section B lesson');
+    const lessonC = await addLesson(schoolB, teacherB.id, assignmentB, bookB, 'A', 'School B lesson');
+
+    const lessonsA = await request('/api/student/lessons', studentA);
+    assert.equal(lessonsA.status, 200);
+    assert.deepEqual(lessonsA.data.map(x => x.id), [lessonA], 'student A sees only section A lesson');
+    const lessonsB = await request('/api/student/lessons', studentB);
+    assert.equal(lessonsB.status, 200);
+    assert.deepEqual(lessonsB.data.map(x => x.id), [lessonB], 'student B sees only section B lesson');
+    const lessonsC = await request('/api/student/lessons', studentC);
+    assert.equal(lessonsC.status, 200);
+    assert.deepEqual(lessonsC.data.map(x => x.id), [lessonC], 'school B sees only its own lesson');
+
+    assert.equal((await request('/api/student/lessons/' + lessonB, studentA)).status, 404);
+    assert.equal((await request('/api/student/lessons/' + lessonC, studentA)).status, 404);
+
+    const sent = await request('/api/student/lessons/' + lessonA + '/messages', studentA, 'POST', { message: 'Please explain this lesson.' });
+    assert.equal(sent.status, 201);
+    assert.equal((await request('/api/student/lessons/' + lessonB + '/messages', studentA)).status, 200);
+    assert.equal((await request('/api/student/lessons/' + lessonC + '/messages', studentA, 'POST', { message: 'Unauthorized' })).status, 404);
+
+    const homeworkA = await request('/api/teacher/lessons/' + lessonA + '/homework', teacherA, 'POST', {
+      title: 'Section A homework', instructions: 'Answer the question', status: 'published',
+      questions: [{ question_text: 'What is 2 + 2?', question_type: 'text' }]
+    });
+    assert.equal(homeworkA.status, 201);
+    const homeworkB = await request('/api/teacher/lessons/' + lessonB + '/homework', teacherA, 'POST', {
+      title: 'Section B homework', status: 'published',
+      questions: [{ question_text: 'What is 3 + 3?', question_type: 'text' }]
+    });
+    assert.equal(homeworkB.status, 201);
+    const homeworkC = await request('/api/teacher/lessons/' + lessonC + '/homework', teacherB, 'POST', {
+      title: 'School B homework', status: 'published',
+      questions: [{ question_text: 'What is 4 + 4?', question_type: 'text' }]
+    });
+    assert.equal(homeworkC.status, 201);
+
+    const listA = await request('/api/student/homework', studentA);
+    assert.equal(listA.status, 200);
+    assert.deepEqual(listA.data.map(x => x.id), [homeworkA.data.homework.id]);
+    assert.equal((await request('/api/student/homework/' + homeworkB.data.homework.id, studentA)).status, 404);
+    assert.equal((await request('/api/student/homework/' + homeworkC.data.homework.id, studentA)).status, 404);
+
+    const detailA = await request('/api/student/homework/' + homeworkA.data.homework.id, studentA);
+    assert.equal(detailA.status, 200);
+    const submitted = await request('/api/student/homework/' + homeworkA.data.homework.id + '/submit', studentA, 'POST', {
+      answers: [{ question_id: detailA.data.questions[0].id, answer_text: '4' }]
+    });
+    assert.equal(submitted.status, 201);
+    const submissions = await request('/api/teacher/homework/' + homeworkA.data.homework.id + '/submissions', teacherA);
+    assert.equal(submissions.status, 200);
+    assert.equal(submissions.data.length, 1);
+    const reviewed = await request('/api/teacher/homework/submissions/' + submissions.data[0].submission_id + '/review', teacherA, 'POST', {
+      score: 100, feedback: 'Correct'
+    });
+    assert.equal(reviewed.status, 200);
+    const overwrite = await request('/api/student/homework/' + homeworkA.data.homework.id + '/submit', studentA, 'POST', {
+      answers: [{ question_id: detailA.data.questions[0].id, answer_text: 'Changed answer' }]
+    });
+    assert.equal(overwrite.status, 409, 'a reviewed submission must not be overwritten');
+  } finally {
+    for (const schoolId of createdSchoolIds) {
+      await pool.query('DELETE FROM schools WHERE id=$1', [schoolId]).catch(() => {});
+    }
+    await pool.end();
+  }
+});
