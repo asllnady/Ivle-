@@ -230,6 +230,21 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
       answers: [{ question_id: detailA.data.questions[0].id, answer_text: 'Changed answer' }]
     });
     assert.equal(overwrite.status, 409, 'a reviewed submission must not be overwritten');
+
+    await pool.query("UPDATE teacher_assignment_grades SET status='inactive' WHERE assignment_id=$1 AND book_id=$2 AND grade='Grade 6' AND section='A'", [assignmentA, bookA]);
+    const teacherHomeworkAfterRevocation = await request('/api/teacher/homework', teacherA);
+    assert.equal(teacherHomeworkAfterRevocation.status, 200);
+    assert.equal(teacherHomeworkAfterRevocation.data.some(x => x.id === homeworkA.data.homework.id), false,
+      'teacher homework list must hide work after the exact grade/section assignment is revoked');
+    assert.equal((await request('/api/teacher/homework/' + homeworkA.data.homework.id + '/submissions', teacherA)).status, 404,
+      'teacher cannot read submissions after assignment revocation');
+    assert.equal((await request('/api/teacher/homework/submissions/' + submissions.data[0].submission_id + '/review', teacherA, 'POST', {
+      score: 90, feedback: 'Must be blocked after revocation'
+    })).status, 404, 'teacher cannot change grades after assignment revocation');
+    assert.equal((await request('/api/teacher/lessons/' + lessonA + '/homework', teacherA, 'POST', {
+      title: 'Must not be created after revocation', status: 'published',
+      questions: [{ question_text: 'Unauthorized homework' }]
+    })).status, 404, 'teacher cannot create homework after assignment revocation');
   } finally {
     if (enrollmentFailureTrigger && enrollmentFailureFunction) {
       await pool.query(`DROP TRIGGER IF EXISTS ${enrollmentFailureTrigger} ON enrollments`).catch(() => {});
