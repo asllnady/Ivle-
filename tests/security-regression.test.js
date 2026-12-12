@@ -8,9 +8,12 @@ const [server, schema] = await Promise.all([
 ]);
 
 function route(method, path) {
-  const line = server.split('\n').find((value) => value.includes(`app.${method}('${path}'`));
-  assert.ok(line, `route not found: ${method} ${path}`);
-  return line;
+  const lines = server.split('\n');
+  const start = lines.findIndex((value) => value.includes(`app.${method}('${path}'`));
+  assert.notEqual(start, -1, `route not found: ${method} ${path}`);
+  let end = start;
+  while (end < lines.length - 1 && !lines[end].trim().endsWith('});')) end++;
+  return lines.slice(start, end + 1).join('\n');
 }
 
 test('legacy AI endpoints and school-admin unit mutation routes stay disabled', () => {
