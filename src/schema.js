@@ -149,8 +149,7 @@ WHERE b.id = owners.book_id AND b.school_id IS NULL;
 UPDATE books b
 SET school_id = u.school_id
 FROM users u
-WHERE b.id = b.id
-  AND b.school_id IS NULL
+WHERE b.school_id IS NULL
   AND b.created_by = u.id
   AND u.school_id IS NOT NULL
   AND NOT EXISTS (
