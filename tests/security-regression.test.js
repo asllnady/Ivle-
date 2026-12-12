@@ -17,6 +17,27 @@ function route(method, path) {
   return lines.slice(start, end).join('\n');
 }
 
+test('teacher homework operations require the exact active assignment and section', () => {
+  for (const [method, path] of [
+    ['get', '/api/teacher/homework'],
+    ['post', '/api/teacher/lessons/:id/homework'],
+    ['get', '/api/teacher/homework/:id/submissions'],
+    ['post', '/api/teacher/homework/submissions/:id/review']
+  ]) {
+    const line = route(method, path);
+    assert.match(line, /auth,allow\('teacher'\)/);
+    for (const condition of [
+      "ta.status='active'",
+      "ag.status='active'",
+      'ta.school_id=h.school_id',
+      'ta.teacher_id=h.teacher_id',
+      'ag.section IS NOT DISTINCT FROM s.section',
+      'ag.grade=s.grade',
+      'ag.book_id=s.book_id'
+    ]) assert.ok(line.includes(condition), `active assignment scope missing in ${method.toUpperCase()} ${path}: ${condition}`);
+  }
+});
+
 test('legacy AI endpoints and school-admin unit mutation routes stay disabled', () => {
   for (const path of [
     '/api/student/chat',
