@@ -1,10 +1,11 @@
 import test from 'node:test';
+import { randomUUID } from 'node:crypto';
 import assert from 'node:assert/strict';
 import pg from 'pg';
 import jwt from 'jsonwebtoken';
 
 const enabled = process.env.RUN_POSTGRES_INTEGRATION === '1';
-test('PostgreSQL integration: schools, sections, lessons, messaging and homework stay isolated', { skip: !enabled }, async () => {
+test('PostgreSQL integration: schools, sections, lessons, messaging and homework stay isolated', { skip: !enabled }, { timeout: 30000 }, async () => {
   assert.ok(process.env.DATABASE_URL, 'DATABASE_URL is required');
   assert.ok(process.env.JWT_SECRET, 'JWT_SECRET is required');
   const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
@@ -32,7 +33,7 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
   const addUser = async (schoolId, name, role, grade = null, section = null) => {
     const r = await pool.query(
       'INSERT INTO users(school_id,full_name,login_id,password_hash,role,grade,section,must_change_password) VALUES($1,$2,$3,$4,$5,$6,$7,false) RETURNING id,school_id,role,grade,section',
-      [schoolId, name, name.toLowerCase().replace(/[^a-z0-9]/g, '') + '-' + crypto.randomUUID(), 'integration-test-hash', role, grade, section]
+      [schoolId, name, name.toLowerCase().replace(/[^a-z0-9]/g, '') + '-' + randomUUID(), 'integration-test-hash', role, grade, section]
     );
     return r.rows[0];
   };
@@ -45,13 +46,13 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     const health = await fetch(base + '/health');
     assert.equal(health.status, 200, 'application must be ready before integration tests');
 
-    const schoolA = await addSchool('Integration School A ' + crypto.randomUUID());
-    const schoolB = await addSchool('Integration School B ' + crypto.randomUUID());
-    const teacherA = await addUser(schoolA, 'Teacher A ' + crypto.randomUUID(), 'teacher');
-    const studentA = await addUser(schoolA, 'Student A ' + crypto.randomUUID(), 'student', 'Grade 6', 'A');
-    const studentB = await addUser(schoolA, 'Student B ' + crypto.randomUUID(), 'student', 'Grade 6', 'B');
-    const teacherB = await addUser(schoolB, 'Teacher B ' + crypto.randomUUID(), 'teacher');
-    const studentC = await addUser(schoolB, 'Student C ' + crypto.randomUUID(), 'student', 'Grade 6', 'A');
+    const schoolA = await addSchool('Integration School A ' + randomUUID());
+    const schoolB = await addSchool('Integration School B ' + randomUUID());
+    const teacherA = await addUser(schoolA, 'Teacher A ' + randomUUID(), 'teacher');
+    const studentA = await addUser(schoolA, 'Student A ' + randomUUID(), 'student', 'Grade 6', 'A');
+    const studentB = await addUser(schoolA, 'Student B ' + randomUUID(), 'student', 'Grade 6', 'B');
+    const teacherB = await addUser(schoolB, 'Teacher B ' + randomUUID(), 'teacher');
+    const studentC = await addUser(schoolB, 'Student C ' + randomUUID(), 'student', 'Grade 6', 'A');
 
     for (const student of [studentA, studentB, studentC]) {
       await pool.query(
