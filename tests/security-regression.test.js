@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { randomUUID } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 
@@ -12,7 +13,7 @@ function route(method, path) {
   const start = lines.findIndex((value) => value.includes(`app.${method}('${path}'`));
   assert.notEqual(start, -1, `route not found: ${method} ${path}`);
   let end = start + 1;
-  while (end < lines.length && !/^app\\./.test(lines[end].trim()) && !/^const port\\b/.test(lines[end].trim())) end++;
+  while (end < lines.length && !/^app\./.test(lines[end].trim()) && !/^const port\b/.test(lines[end].trim())) end++;
   return lines.slice(start, end).join('\n');
 }
 
