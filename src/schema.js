@@ -86,6 +86,7 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS section text;
 ALTER TABLE books ADD COLUMN IF NOT EXISTS school_id uuid REFERENCES schools(id) ON DELETE CASCADE;
 ALTER TABLE teacher_assignment_grades ADD COLUMN IF NOT EXISTS section text;
 ALTER TABLE teacher_lesson_sessions ADD COLUMN IF NOT EXISTS section text;
+ALTER TABLE teacher_lesson_sessions ADD COLUMN IF NOT EXISTS lesson_content text NOT NULL DEFAULT '';
 CREATE TABLE IF NOT EXISTS app_migrations (name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now());
 DO $$
 BEGIN
