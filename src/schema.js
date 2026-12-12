@@ -86,15 +86,47 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS section text;
 ALTER TABLE books ADD COLUMN IF NOT EXISTS school_id uuid REFERENCES schools(id) ON DELETE CASCADE;
 ALTER TABLE teacher_assignment_grades ADD COLUMN IF NOT EXISTS section text;
 ALTER TABLE teacher_lesson_sessions ADD COLUMN IF NOT EXISTS section text;
+ALTER TABLE teacher_lesson_sessions ADD COLUMN IF NOT EXISTS lesson_content text NOT NULL DEFAULT '';
+-- Direct teacher/student lesson messaging and per-assignment lesson schedule.
+CREATE TABLE IF NOT EXISTS lesson_conversations (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+ school_id uuid NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+ lesson_id uuid NOT NULL REFERENCES teacher_lesson_sessions(id) ON DELETE CASCADE,
+ student_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ teacher_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ created_at timestamptz NOT NULL DEFAULT now(),
+ updated_at timestamptz NOT NULL DEFAULT now(),
+ UNIQUE(lesson_id,student_id)
+);
+CREATE TABLE IF NOT EXISTS lesson_messages (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+ conversation_id uuid NOT NULL REFERENCES lesson_conversations(id) ON DELETE CASCADE,
+ sender_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ sender_role text NOT NULL CHECK(sender_role IN ('student','teacher')),
+ message text NOT NULL CHECK(length(trim(message)) BETWEEN 1 AND 5000),
+ created_at timestamptz NOT NULL DEFAULT now(),
+ read_at timestamptz
+);
+CREATE INDEX IF NOT EXISTS idx_lesson_conversations_teacher ON lesson_conversations(school_id,teacher_id,updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_lesson_messages_conversation ON lesson_messages(conversation_id,created_at);
+CREATE TABLE IF NOT EXISTS lesson_schedule (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+ school_id uuid NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+ lesson_id uuid NOT NULL REFERENCES teacher_lesson_sessions(id) ON DELETE CASCADE,
+ assignment_id uuid NOT NULL REFERENCES teacher_assignments(id) ON DELETE CASCADE,
+ teacher_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ scheduled_at timestamptz NOT NULL,
+ created_at timestamptz NOT NULL DEFAULT now(),
+ updated_at timestamptz NOT NULL DEFAULT now(),
+ UNIQUE(lesson_id)
+);
+CREATE INDEX IF NOT EXISTS idx_lesson_schedule_assignment_date ON lesson_schedule(school_id,assignment_id,scheduled_at);
 CREATE TABLE IF NOT EXISTS app_migrations (name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now());
 DO $$
 BEGIN
  IF NOT EXISTS (SELECT 1 FROM app_migrations WHERE name='2026-12-school-owned-empty-curriculum') THEN
-   DELETE FROM student_questions;
-   DELETE FROM books;
-   DELETE FROM teacher_assignments WHERE NOT EXISTS (
-     SELECT 1 FROM teacher_assignment_grades ag WHERE ag.assignment_id=teacher_assignments.id
-   );
+   -- Preserve existing school curriculum, lessons, and student questions.
+   -- This migration is intentionally non-destructive.
    UPDATE users u SET section=en.section
    FROM enrollments en
    WHERE u.role='student' AND u.section IS NULL AND en.student_id=u.id AND en.school_id=u.school_id
@@ -102,9 +134,124 @@ BEGIN
    INSERT INTO app_migrations(name) VALUES('2026-12-school-owned-empty-curriculum');
  END IF;
 END $$;
+-- Backfill legacy global books only when ownership is unambiguous.
+UPDATE books b
+SET school_id = owners.school_id
+FROM (
+  SELECT book_id, MIN(school_id::text)::uuid AS school_id
+  FROM teacher_book_assignments
+  GROUP BY book_id
+  HAVING COUNT(DISTINCT school_id) = 1
+) owners
+WHERE b.id = owners.book_id AND b.school_id IS NULL;
+
+-- For books without a legacy assignment, the creator's school is a safe fallback.
+UPDATE books b
+SET school_id = u.school_id
+FROM users u
+WHERE b.school_id IS NULL
+  AND b.created_by = u.id
+  AND u.school_id IS NOT NULL
+  AND NOT EXISTS (
+    SELECT 1 FROM teacher_book_assignments tba
+    WHERE tba.book_id = b.id
+    GROUP BY tba.book_id
+    HAVING COUNT(DISTINCT tba.school_id) > 1
+  );
+
+DO $$
+DECLARE unresolved_count integer;
+BEGIN
+  SELECT COUNT(*) INTO unresolved_count FROM books WHERE school_id IS NULL;
+  IF unresolved_count > 0 THEN
+    RAISE EXCEPTION
+      'School ownership migration stopped: % legacy book(s) have no unambiguous school. Resolve shared or orphaned book ownership before retrying.',
+      unresolved_count;
+  END IF;
+END $$;
 ALTER TABLE books ALTER COLUMN school_id SET NOT NULL;
 ALTER TABLE teacher_assignment_grades DROP CONSTRAINT IF EXISTS teacher_assignment_grades_assignment_id_grade_book_id_key;
 CREATE UNIQUE INDEX IF NOT EXISTS uq_assignment_grade_book_section
  ON teacher_assignment_grades(assignment_id,grade,book_id,COALESCE(section,''));
 CREATE INDEX IF NOT EXISTS idx_books_school_subject_grade ON books(school_id,subject,grade);
+-- Additive security hardening for teacher-to-class assignments.
+-- Existing rows are preserved; the NOT VALID foreign key checks new writes
+-- while allowing a later data audit before full validation.
+CREATE INDEX IF NOT EXISTS idx_enrollments_student_scope
+ ON enrollments(school_id,student_id,grade,section,status);
+CREATE INDEX IF NOT EXISTS idx_assignment_grade_scope
+ ON teacher_assignment_grades(assignment_id,book_id,grade,section,status);
+CREATE INDEX IF NOT EXISTS idx_sessions_student_scope
+ ON teacher_lesson_sessions(school_id,grade,section,status,updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_sessions_assignment_teacher
+ ON teacher_lesson_sessions(assignment_id,school_id,teacher_id);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_teacher_assignments_scope_identity
+ ON teacher_assignments(id,school_id,teacher_id);
+DO $migration$
+BEGIN
+ IF NOT EXISTS (
+   SELECT 1 FROM pg_constraint
+   WHERE conname='fk_lesson_session_assignment_scope'
+     AND conrelid='teacher_lesson_sessions'::regclass
+ ) THEN
+   ALTER TABLE teacher_lesson_sessions
+    ADD CONSTRAINT fk_lesson_session_assignment_scope
+    FOREIGN KEY (assignment_id,school_id,teacher_id)
+    REFERENCES teacher_assignments(id,school_id,teacher_id)
+    NOT VALID;
+ END IF;
+END $migration$;
+
+
+-- Homework is scoped to the exact lesson, teacher assignment, and school.
+CREATE TABLE IF NOT EXISTS lesson_homework (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+ school_id uuid NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+ lesson_id uuid NOT NULL REFERENCES teacher_lesson_sessions(id) ON DELETE CASCADE,
+ assignment_id uuid NOT NULL REFERENCES teacher_assignments(id) ON DELETE CASCADE,
+ teacher_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ title text NOT NULL CHECK(length(trim(title)) BETWEEN 1 AND 240),
+ instructions text NOT NULL DEFAULT '',
+ due_at timestamptz,
+ status text NOT NULL DEFAULT 'draft' CHECK(status IN ('draft','published')),
+ created_at timestamptz NOT NULL DEFAULT now(),
+ updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_homework_lesson_scope ON lesson_homework(school_id,lesson_id,status,due_at);
+CREATE INDEX IF NOT EXISTS idx_homework_teacher_scope ON lesson_homework(school_id,teacher_id,created_at DESC);
+CREATE TABLE IF NOT EXISTS homework_questions (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+ homework_id uuid NOT NULL REFERENCES lesson_homework(id) ON DELETE CASCADE,
+ question_text text NOT NULL CHECK(length(trim(question_text)) BETWEEN 1 AND 3000),
+ question_type text NOT NULL DEFAULT 'text' CHECK(question_type IN ('text','multiple_choice')),
+ options jsonb NOT NULL DEFAULT '[]'::jsonb,
+ position integer NOT NULL DEFAULT 1 CHECK(position > 0),
+ created_at timestamptz NOT NULL DEFAULT now(),
+ UNIQUE(homework_id,position)
+);
+CREATE TABLE IF NOT EXISTS homework_submissions (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+ homework_id uuid NOT NULL REFERENCES lesson_homework(id) ON DELETE CASCADE,
+ school_id uuid NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+ student_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ status text NOT NULL DEFAULT 'submitted' CHECK(status IN ('submitted','reviewed')),
+ submitted_at timestamptz NOT NULL DEFAULT now(),
+ score numeric(7,2),
+ feedback text NOT NULL DEFAULT '',
+ graded_by uuid REFERENCES users(id) ON DELETE SET NULL,
+ graded_at timestamptz,
+ UNIQUE(homework_id,student_id)
+);
+CREATE INDEX IF NOT EXISTS idx_homework_submissions_student ON homework_submissions(school_id,student_id,submitted_at DESC);
+CREATE TABLE IF NOT EXISTS homework_answers (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+ submission_id uuid NOT NULL REFERENCES homework_submissions(id) ON DELETE CASCADE,
+ question_id uuid NOT NULL REFERENCES homework_questions(id) ON DELETE CASCADE,
+ answer_text text NOT NULL DEFAULT '',
+ created_at timestamptz NOT NULL DEFAULT now(),
+ updated_at timestamptz NOT NULL DEFAULT now(),
+ UNIQUE(submission_id,question_id)
+);
+CREATE INDEX IF NOT EXISTS idx_homework_questions_order ON homework_questions(homework_id,position);
+
 `;

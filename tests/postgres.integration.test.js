@@ -1,0 +1,258 @@
+import test from 'node:test';
+import { randomUUID } from 'node:crypto';
+import assert from 'node:assert/strict';
+import pg from 'pg';
+import jwt from 'jsonwebtoken';
+
+const enabled = process.env.RUN_POSTGRES_INTEGRATION === '1';
+test('PostgreSQL integration: schools, sections, lessons, messaging and homework stay isolated', { skip: !enabled, timeout: 30000 }, async () => {
+  assert.ok(process.env.DATABASE_URL, 'DATABASE_URL is required');
+  assert.ok(process.env.JWT_SECRET, 'JWT_SECRET is required');
+  const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
+  const base = process.env.TEST_BASE_URL || 'http://127.0.0.1:8000';
+  const createdSchoolIds = [];
+  let enrollmentFailureFunction = null;
+  let enrollmentFailureTrigger = null;
+  const token = (user) => jwt.sign({
+    sub: user.id, role: user.role, school_id: user.school_id,
+    grade: user.grade ?? null, section: user.section ?? null,
+    must_change_password: false
+  }, process.env.JWT_SECRET, { expiresIn: '1h', issuer: 'unified-learning-platform' });
+  const request = async (path, user, method = 'GET', body) => {
+    const response = await fetch(base + path, {
+      method,
+      headers: {
+        authorization: 'Bearer ' + token(user),
+        ...(body === undefined ? {} : { 'content-type': 'application/json' })
+      },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) })
+    });
+    const text = await response.text();
+    let data;
+    try { data = text ? JSON.parse(text) : null; } catch { data = text; }
+    return { status: response.status, data };
+  };
+  const addUser = async (schoolId, name, role, grade = null, section = null) => {
+    const r = await pool.query(
+      'INSERT INTO users(school_id,full_name,login_id,password_hash,role,grade,section,must_change_password) VALUES($1,$2,$3,$4,$5,$6,$7,false) RETURNING id,school_id,role,grade,section',
+      [schoolId, name, name.toLowerCase().replace(/[^a-z0-9]/g, '') + '-' + randomUUID(), 'integration-test-hash', role, grade, section]
+    );
+    return r.rows[0];
+  };
+  const addSchool = async (name) => {
+    const r = await pool.query('INSERT INTO schools(name) VALUES($1) RETURNING id', [name]);
+    createdSchoolIds.push(r.rows[0].id);
+    return r.rows[0].id;
+  };
+  try {
+    const health = await fetch(base + '/health');
+    assert.equal(health.status, 200, 'application must be ready before integration tests');
+
+    const schoolA = await addSchool('Integration School A ' + randomUUID());
+    const enrollmentFailureSuffix = randomUUID().replaceAll('-', '');
+    enrollmentFailureFunction = 'test_fail_enrollment_' + enrollmentFailureSuffix;
+    enrollmentFailureTrigger = 'test_fail_enrollment_trigger_' + enrollmentFailureSuffix;
+    await pool.query("CREATE FUNCTION " + enrollmentFailureFunction + "() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN IF NEW.grade = ''INTEGRATION_FAIL_ENROLLMENT'' THEN RAISE EXCEPTION ''forced enrollment failure''; END IF; RETURN NEW; END'");
+    await pool.query(`CREATE TRIGGER ${enrollmentFailureTrigger} BEFORE INSERT ON enrollments FOR EACH ROW EXECUTE FUNCTION ${enrollmentFailureFunction}()`);
+
+    const schoolB = await addSchool('Integration School B ' + randomUUID());
+    const teacherA = await addUser(schoolA, 'Teacher A ' + randomUUID(), 'teacher');
+    const studentA = await addUser(schoolA, 'Student A ' + randomUUID(), 'student', 'Grade 6', 'A');
+    const studentB = await addUser(schoolA, 'Student B ' + randomUUID(), 'student', 'Grade 6', 'B');
+    const teacherB = await addUser(schoolB, 'Teacher B ' + randomUUID(), 'teacher');
+    const studentC = await addUser(schoolB, 'Student C ' + randomUUID(), 'student', 'Grade 6', 'A');
+
+    const schoolAdminA = await addUser(schoolA, 'School Admin A ' + randomUUID(), 'school_admin');
+    const newStudentLogin = 'new-student-' + randomUUID();
+    const newStudent = await request('/api/users', schoolAdminA, 'POST', {
+      full_name: 'Atomic Student', login_id: newStudentLogin, role: 'student',
+      grade: 'Grade 7', section: 'C', academic_year: '2026-2027'
+    });
+    assert.equal(newStudent.status, 201, 'student account and enrollment are created together');
+    const newStudentEnrollment = await pool.query(
+      'SELECT school_id,grade,section,academic_year FROM enrollments WHERE student_id=$1',
+      [newStudent.data.id]
+    );
+    assert.equal(newStudentEnrollment.rowCount, 1);
+    assert.equal(newStudentEnrollment.rows[0].school_id, schoolA);
+    assert.equal(newStudentEnrollment.rows[0].grade, 'Grade 7');
+    assert.equal(newStudentEnrollment.rows[0].section, 'C');
+
+    const rollbackLogin = 'rollback-student-' + randomUUID();
+    const rollbackResponse = await request('/api/users', schoolAdminA, 'POST', {
+      full_name: 'Must Roll Back', login_id: rollbackLogin, role: 'student',
+      grade: 'INTEGRATION_FAIL_ENROLLMENT', section: 'X'
+    });
+    assert.equal(rollbackResponse.status, 409, 'enrollment failure rejects student creation');
+    const rolledBackUser = await pool.query('SELECT id FROM users WHERE login_id=$1', [rollbackLogin]);
+    assert.equal(rolledBackUser.rowCount, 0, 'failed enrollment must not leave an orphan student account');
+
+    const csvGoodLogin = 'csv-good-' + randomUUID();
+    const csvBadLogin = 'csv-bad-' + randomUUID();
+    const csvImport = await request('/api/users/import-csv', schoolAdminA, 'POST', {
+      academic_year: '2026-2027',
+      csv: 'full_name,login_id,grade,section\nCSV Good,' + csvGoodLogin + ',Grade 8,A\nCSV Bad,' + csvBadLogin + ',INTEGRATION_FAIL_ENROLLMENT,B'
+    });
+    assert.equal(csvImport.status, 201);
+    assert.equal(csvImport.data.created_count, 1, 'valid CSV row is committed');
+    assert.equal(csvImport.data.failed_count, 1, 'failed CSV row is reported');
+    assert.equal((await pool.query('SELECT id FROM users WHERE login_id=$1', [csvGoodLogin])).rowCount, 1);
+    assert.equal((await pool.query('SELECT id FROM users WHERE login_id=$1', [csvBadLogin])).rowCount, 0,
+      'failed CSV enrollment must roll back its student account');
+
+    for (const student of [studentA, studentB, studentC]) {
+      await pool.query(
+        'INSERT INTO enrollments(school_id,student_id,grade,section,academic_year,status) VALUES($1,$2,$3,$4,$5,$6)',
+        [student.school_id, student.id, student.grade, student.section, '2026-2027', 'active']
+      );
+    }
+
+    const bookA = (await pool.query(
+      'INSERT INTO books(school_id,title,subject,grade,created_by) VALUES($1,$2,$3,$4,$5) RETURNING id',
+      [schoolA, 'Integration Math A', 'Mathematics', 'Grade 6', teacherA.id]
+    )).rows[0].id;
+    const bookB = (await pool.query(
+      'INSERT INTO books(school_id,title,subject,grade,created_by) VALUES($1,$2,$3,$4,$5) RETURNING id',
+      [schoolB, 'Integration Math B', 'Mathematics', 'Grade 6', teacherB.id]
+    )).rows[0].id;
+    const unitA = (await pool.query(
+      'INSERT INTO units(book_id,unit_number,title) VALUES($1,$2,$3) RETURNING id',
+      [bookA, 1, 'Book A Unit']
+    )).rows[0].id;
+    const unitB = (await pool.query(
+      'INSERT INTO units(book_id,unit_number,title) VALUES($1,$2,$3) RETURNING id',
+      [bookB, 1, 'Book B Unit']
+    )).rows[0].id;
+
+    const assignmentA = (await pool.query(
+      'INSERT INTO teacher_assignments(school_id,teacher_id,subject) VALUES($1,$2,$3) RETURNING id',
+      [schoolA, teacherA.id, 'Mathematics']
+    )).rows[0].id;
+    const assignmentB = (await pool.query(
+      'INSERT INTO teacher_assignments(school_id,teacher_id,subject) VALUES($1,$2,$3) RETURNING id',
+      [schoolB, teacherB.id, 'Mathematics']
+    )).rows[0].id;
+    for (const [assignment, book, section] of [
+      [assignmentA, bookA, 'A'], [assignmentA, bookA, 'B'], [assignmentB, bookB, 'A']
+    ]) {
+      await pool.query(
+        'INSERT INTO teacher_assignment_grades(assignment_id,grade,section,book_id,status) VALUES($1,$2,$3,$4,$5)',
+        [assignment, 'Grade 6', section, book, 'active']
+      );
+    }
+
+    const addLesson = async (school, teacher, assignment, book, section, title) => (await pool.query(
+      'INSERT INTO teacher_lesson_sessions(school_id,teacher_id,assignment_id,grade,section,book_id,title,lesson_title,status,lesson_content) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id',
+      [school, teacher, assignment, 'Grade 6', section, book, 'Lesson', title, 'published', 'Integration lesson body']
+    )).rows[0].id;
+    const lessonA = await addLesson(schoolA, teacherA.id, assignmentA, bookA, 'A', 'Section A lesson');
+    const lessonB = await addLesson(schoolA, teacherA.id, assignmentA, bookA, 'B', 'Section B lesson');
+    const lessonC = await addLesson(schoolB, teacherB.id, assignmentB, bookB, 'A', 'School B lesson');
+
+    const lessonsA = await request('/api/student/lessons', studentA);
+    assert.equal(lessonsA.status, 200);
+    assert.deepEqual(lessonsA.data.map(x => x.id), [lessonA], 'student A sees only section A lesson');
+    const lessonsB = await request('/api/student/lessons', studentB);
+    assert.equal(lessonsB.status, 200);
+    assert.deepEqual(lessonsB.data.map(x => x.id), [lessonB], 'student B sees only section B lesson');
+    const lessonsC = await request('/api/student/lessons', studentC);
+    assert.equal(lessonsC.status, 200);
+    assert.deepEqual(lessonsC.data.map(x => x.id), [lessonC], 'school B sees only its own lesson');
+
+    assert.equal((await request('/api/student/lessons/' + lessonB, studentA)).status, 404);
+    assert.equal((await request('/api/student/lessons/' + lessonC, studentA)).status, 404);
+
+    const sent = await request('/api/student/lessons/' + lessonA + '/messages', studentA, 'POST', { message: 'Please explain this lesson.' });
+    assert.equal(sent.status, 201);
+    assert.equal((await request('/api/student/lessons/' + lessonB + '/messages', studentA)).status, 200);
+    assert.equal((await request('/api/student/lessons/' + lessonC + '/messages', studentA, 'POST', { message: 'Unauthorized' })).status, 404);
+
+    const scheduledAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+    const scheduled = await request('/api/teacher/lessons/' + lessonA + '/schedule', teacherA, 'POST', {
+      scheduled_at: scheduledAt
+    });
+    assert.equal(scheduled.status, 201, 'owning teacher can schedule their lesson');
+    assert.equal(scheduled.data.lesson_id, lessonA);
+    assert.equal((await request('/api/teacher/lessons/' + lessonA + '/schedule', teacherB, 'POST', {
+      scheduled_at: scheduledAt
+    })).status, 404, 'a teacher from another school cannot schedule this lesson');
+
+    assert.equal((await request('/api/teacher/curriculum', teacherA, 'PUT', {
+      book_id: bookA, active_unit_id: unitB, teacher_guidance: 'Must reject foreign-book unit'
+    })).status, 400, 'teacher cannot select a unit belonging to another book');
+    assert.equal((await request('/api/teacher/curriculum', teacherA, 'PUT', {
+      book_id: bookA, active_unit_id: unitA, teacher_guidance: 'Valid unit'
+    })).status, 200, 'teacher can select a unit belonging to the assigned book');
+
+    await pool.query('UPDATE users SET is_active=false WHERE id=$1', [teacherA.id]);
+    assert.equal((await request('/api/me', teacherA)).status, 401, 'disabled account cannot keep using an existing token');
+    await pool.query('UPDATE users SET is_active=true WHERE id=$1', [teacherA.id]);
+    await pool.query('UPDATE schools SET status=\'suspended\' WHERE id=$1', [schoolA]);
+    assert.equal((await request('/api/me', teacherA)).status, 403, 'users cannot access a suspended school');
+    await pool.query('UPDATE schools SET status=\'active\' WHERE id=$1', [schoolA]);
+
+    const homeworkA = await request('/api/teacher/lessons/' + lessonA + '/homework', teacherA, 'POST', {
+      title: 'Section A homework', instructions: 'Answer the question', status: 'published',
+      questions: [{ question_text: 'What is 2 + 2?', question_type: 'text' }]
+    });
+    assert.equal(homeworkA.status, 201);
+    const homeworkB = await request('/api/teacher/lessons/' + lessonB + '/homework', teacherA, 'POST', {
+      title: 'Section B homework', status: 'published',
+      questions: [{ question_text: 'What is 3 + 3?', question_type: 'text' }]
+    });
+    assert.equal(homeworkB.status, 201);
+    const homeworkC = await request('/api/teacher/lessons/' + lessonC + '/homework', teacherB, 'POST', {
+      title: 'School B homework', status: 'published',
+      questions: [{ question_text: 'What is 4 + 4?', question_type: 'text' }]
+    });
+    assert.equal(homeworkC.status, 201);
+
+    const listA = await request('/api/student/homework', studentA);
+    assert.equal(listA.status, 200);
+    assert.deepEqual(listA.data.map(x => x.id), [homeworkA.data.homework.id]);
+    assert.equal((await request('/api/student/homework/' + homeworkB.data.homework.id, studentA)).status, 404);
+    assert.equal((await request('/api/student/homework/' + homeworkC.data.homework.id, studentA)).status, 404);
+
+    const detailA = await request('/api/student/homework/' + homeworkA.data.homework.id, studentA);
+    assert.equal(detailA.status, 200);
+    const submitted = await request('/api/student/homework/' + homeworkA.data.homework.id + '/submit', studentA, 'POST', {
+      answers: [{ question_id: detailA.data.questions[0].id, answer_text: '4' }]
+    });
+    assert.equal(submitted.status, 201);
+    const submissions = await request('/api/teacher/homework/' + homeworkA.data.homework.id + '/submissions', teacherA);
+    assert.equal(submissions.status, 200);
+    assert.equal(submissions.data.length, 1);
+    const reviewed = await request('/api/teacher/homework/submissions/' + submissions.data[0].submission_id + '/review', teacherA, 'POST', {
+      score: 100, feedback: 'Correct'
+    });
+    assert.equal(reviewed.status, 200);
+    const overwrite = await request('/api/student/homework/' + homeworkA.data.homework.id + '/submit', studentA, 'POST', {
+      answers: [{ question_id: detailA.data.questions[0].id, answer_text: 'Changed answer' }]
+    });
+    assert.equal(overwrite.status, 409, 'a reviewed submission must not be overwritten');
+
+    await pool.query("UPDATE teacher_assignment_grades SET status='inactive' WHERE assignment_id=$1 AND book_id=$2 AND grade='Grade 6' AND section='A'", [assignmentA, bookA]);
+    const teacherHomeworkAfterRevocation = await request('/api/teacher/homework', teacherA);
+    assert.equal(teacherHomeworkAfterRevocation.status, 200);
+    assert.equal(teacherHomeworkAfterRevocation.data.some(x => x.id === homeworkA.data.homework.id), false,
+      'teacher homework list must hide work after the exact grade/section assignment is revoked');
+    assert.equal((await request('/api/teacher/homework/' + homeworkA.data.homework.id + '/submissions', teacherA)).status, 404,
+      'teacher cannot read submissions after assignment revocation');
+    assert.equal((await request('/api/teacher/homework/submissions/' + submissions.data[0].submission_id + '/review', teacherA, 'POST', {
+      score: 90, feedback: 'Must be blocked after revocation'
+    })).status, 404, 'teacher cannot change grades after assignment revocation');
+    assert.equal((await request('/api/teacher/lessons/' + lessonA + '/homework', teacherA, 'POST', {
+      title: 'Must not be created after revocation', status: 'published',
+      questions: [{ question_text: 'Unauthorized homework' }]
+    })).status, 404, 'teacher cannot create homework after assignment revocation');
+  } finally {
+    if (enrollmentFailureTrigger && enrollmentFailureFunction) {
+      await pool.query(`DROP TRIGGER IF EXISTS ${enrollmentFailureTrigger} ON enrollments`).catch(() => {});
+      await pool.query(`DROP FUNCTION IF EXISTS ${enrollmentFailureFunction}()`).catch(() => {});
+    }
+    for (const schoolId of createdSchoolIds) {
+      await pool.query('DELETE FROM schools WHERE id=$1', [schoolId]).catch(() => {});
+    }
+    await pool.end();
+  }
+});

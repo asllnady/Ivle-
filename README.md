@@ -1,46 +1,69 @@
 # منصة التعلّم الموحدة
 
-منصة عربية RTL متعددة المدارس، مبنية على Node.js 22 وExpress وPostgreSQL، مع واجهة PWA وREST API محمية بـJWT.
+منصة تعليمية عربية متعددة المدارس، مبنية على Node.js 22 وExpress وPostgreSQL، مع واجهة عربية RTL وواجهات REST محمية بـJWT.
 
 ## التشغيل
 
-- `npm install`
-- ضبط متغيرات البيئة المذكورة أدناه.
-- `npm start`
+1. تثبيت Node.js 22 أو أحدث.
+2. تنفيذ `npm ci`.
+3. ضبط متغيرات البيئة المطلوبة.
+4. تنفيذ `npm start`.
 
 ## متغيرات البيئة
 
-`DATABASE_URL`, `JWT_SECRET`, `LLM_API_KEY`, `MCP_SERVER_URL`, `MCP_API_KEY`, `INITIAL_ADMIN_ID`, `INITIAL_ADMIN_PIN`. ويمكن اختيارياً ضبط `LLM_BASE_URL` و`LLM_MODEL`.
+- `DATABASE_URL`: اتصال PostgreSQL.
+- `JWT_SECRET`: مفتاح توقيع رموز الدخول.
+- `INITIAL_ADMIN_ID` و`INITIAL_ADMIN_PIN`: اختياريان لإنشاء مدير النظام الأول عند التشغيل الأول.
 
-## التوثيق والفحص
+لم تعد واجهات المساعد التعليمي بالذكاء الاصطناعي جزءاً من مسارات المنصة النشطة.
 
-- Swagger UI: `/api/docs`
-- OpenAPI JSON: `/api/openapi.json`
-- Health: `/health`
+## الفحص والتوثيق
 
-## المسارات الأساسية
+- `npm run check`: فحص صياغة ملفات JavaScript.
+- `npm test`: اختبارات انحدار ثابتة للتحقق من وجود قيود الصلاحيات والعزل في تعريفات المسارات والاستعلامات.
+- Swagger UI: `/api/docs`.
+- OpenAPI JSON: `/api/openapi.json`.
+- Health: `/health`.
 
-- `POST /api/auth/login` و`POST /api/auth/change-password`
-- `GET /api/me`
-- `POST /api/schools` (إنشاء مدرسة مع حساب مديرها الأول)
-- `POST /api/users` و`POST /api/users/import-csv` و`POST /api/users/:id/reset-pin`
-- `GET/POST /api/books` و`POST /api/books/:id/units` و`POST /api/books/:id/chunks`
-- `POST /api/teacher/assignments` و`PUT /api/teacher/curriculum`
-- `GET /api/teacher/questions` و`POST /api/teacher/questions/:id/reply`
-- `POST /api/student/chat` و`POST /api/student/questions/:id/forward` و`GET /api/student/questions`
+اختبارات الانحدار الثابتة لا تحل محل اختبارات التكامل على PostgreSQL أو اختبارات E2E باستخدام حسابات فعلية من مدرستين وشعبتين مختلفتين.
 
-التسجيل الذاتي غير متاح. الرموز المؤقتة تُحفظ كتجزئات وتُعرض مرة واحدة فقط، ويُفرض تغييرها قبل استخدام بقية واجهات API. تتم تصفية بيانات المدارس على مستوى الاستعلامات. يوصى بإجراء اختبار اختراق ومراجعة صلاحيات شاملين قبل إطلاق الخدمة لطلاب حقيقيين.
-اختبار صلاحية الكتابة على المستودع
+## الوظائف والمسارات الرئيسية
 
-## إسناد المقررات والسبورة الذكية
+### الحسابات والمدارس
+- `POST /api/auth/login` و`POST /api/auth/change-password`.
+- `GET /api/me`.
+- `POST /api/schools` و`GET /api/schools` لإدارة النظام العامة.
+- `POST /api/users` و`POST /api/users/import-csv` و`POST /api/users/:id/reset-pin`.
 
-- إدارة المدرسة: `GET /api/admin/teachers`, `GET /api/admin/books`, `GET /api/admin/assignments`.
-- إسناد مادة لمعلم عبر عدة صفوف وكتاب مستقل لكل صف: `POST /api/teacher/assignments` مع `{teacher_id, subject, grades:[{grade,book_id}]}`.
-- إسنادات المعلم: `GET /api/teacher/assignments`.
-- شروحات المعلم: `GET/POST /api/teacher/lessons`، و`GET/PUT /api/teacher/lessons/:id`.
-- صفحات السبورة تحفظ عناصر الرسم في PostgreSQL بصيغة JSONB.
-- ملاحظات الدرس: `POST /api/teacher/lessons/:id/notes`، وتدعم `private` و`published`.
-- مساعد المعلم: `POST /api/teacher/assistant`، ويعتمد على نصوص الكتاب وخدمة الذكاء الاصطناعي المهيأة.
-- شروحات الطالب المنشورة: `GET /api/student/lessons` و`GET /api/student/lessons/:id`.
+### المناهج والإسناد
+- إدارة المدرسة: `GET /api/admin/teachers` و`GET /api/admin/books` و`GET /api/admin/assignments`.
+- إسناد مقرر وصف وشعبة لمعلم: `POST /api/teacher/assignments`.
+- عرض إسنادات المعلم: `GET /api/teacher/assignments`.
+- إنشاء الوحدات يتم بواسطة المعلم من خلال `POST /api/teacher/assignments/:id/units` بعد التحقق من الإسناد النشط.
+- مسارات إدارة المدرسة القديمة لإنشاء الوحدات أو تعديلها أو حذفها أزيلت.
 
-عند بدء الخادم، تنفذ إضافات المخطط تلقائياً وتُنقل الإسنادات القديمة من `teacher_book_assignments` إلى جداول الإسناد الجديدة دون حذف السجلات القديمة.
+### الدروس والتواصل والجدولة
+- المعلم: `GET/POST /api/teacher/lessons` و`GET/PUT /api/teacher/lessons/:id`.
+- الطالب: `GET /api/student/lessons` و`GET /api/student/lessons/:id`.
+- رسائل الطالب للمعلم: `POST/GET /api/student/lessons/:id/messages`.
+- صندوق محادثات المعلم: `GET /api/teacher/conversations` ومسارات الرسائل التابعة له.
+- الجدولة: `POST /api/teacher/lessons/:id/schedule` وواجهتا جدول المعلم والطالب.
+
+### الواجبات والتقييم
+- إنشاء وعرض واجبات المعلم: `GET /api/teacher/homework` و`POST /api/teacher/lessons/:id/homework`.
+- مراجعة التسليمات: `GET /api/teacher/homework/:id/submissions` و`POST /api/teacher/homework/submissions/:id/review`.
+- الطالب: `GET /api/student/homework` و`GET /api/student/homework/:id` و`POST /api/student/homework/:id/submit`.
+- لا يسمح مسار التسليم باستبدال واجب سبق للمعلم تصحيحه.
+
+## البيانات والترحيلات
+
+تُنفّذ إضافات المخطط عند بدء الخادم. صُممت التغييرات لتكون إضافية وتحافظ على البيانات السابقة؛ ومع ذلك يجب تجربة الترحيلات على نسخة احتياطية من قاعدة بيانات PostgreSQL قبل أي نشر فعلي.
+
+## تنبيه قبل الإطلاق
+
+قبل استخدام المنصة مع طلاب حقيقيين، يجب إجراء اختبارات تكامل على PostgreSQL واختبارات E2E تغطي:
+- الفصل بين المدارس وعدم قراءة أو تعديل بيانات مدرسة أخرى.
+- الفصل بين الشعب حتى عند اشتراكها في الصف والمقرر.
+- إيقاف الإسناد ثم التأكد من منع الوصول إلى الدروس والرسائل والواجبات المرتبطة به.
+- صلاحيات المدير والمعلم والطالب، وإنشاء الواجب وتسليمه وتصحيحه.
+- التحقق من الترحيلات على نسخة احتياطية وعدم فقد البيانات.
