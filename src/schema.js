@@ -90,4 +90,30 @@ CREATE TABLE IF NOT EXISTS teacher_lesson_notes (
 );
 CREATE INDEX IF NOT EXISTS idx_lesson_notes_session_visibility ON teacher_lesson_notes(session_id,visibility);
 
+
+-- School-owned curriculum: one-time reset of the former global library.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS section text;
+ALTER TABLE books ADD COLUMN IF NOT EXISTS school_id uuid REFERENCES schools(id) ON DELETE CASCADE;
+ALTER TABLE teacher_assignment_grades ADD COLUMN IF NOT EXISTS section text;
+ALTER TABLE teacher_lesson_sessions ADD COLUMN IF NOT EXISTS section text;
+CREATE TABLE IF NOT EXISTS app_migrations (name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now());
+DO $$
+BEGIN
+ IF NOT EXISTS (SELECT 1 FROM app_migrations WHERE name='2026-12-school-owned-empty-curriculum') THEN
+   DELETE FROM books;
+   DELETE FROM teacher_assignments WHERE NOT EXISTS (
+     SELECT 1 FROM teacher_assignment_grades ag WHERE ag.assignment_id=teacher_assignments.id
+   );
+   UPDATE users u SET section=en.section
+   FROM enrollments en
+   WHERE u.role='student' AND u.section IS NULL AND en.student_id=u.id AND en.school_id=u.school_id
+     AND en.id=(SELECT e2.id FROM enrollments e2 WHERE e2.student_id=u.id AND e2.school_id=u.school_id ORDER BY e2.academic_year DESC LIMIT 1);
+   INSERT INTO app_migrations(name) VALUES('2026-12-school-owned-empty-curriculum');
+ END IF;
+END $$;
+ALTER TABLE books ALTER COLUMN school_id SET NOT NULL;
+ALTER TABLE teacher_assignment_grades DROP CONSTRAINT IF EXISTS teacher_assignment_grades_assignment_id_grade_book_id_key;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_assignment_grade_book_section
+ ON teacher_assignment_grades(assignment_id,grade,book_id,COALESCE(section,''));
+CREATE INDEX IF NOT EXISTS idx_books_school_subject_grade ON books(school_id,subject,grade);
 `;
