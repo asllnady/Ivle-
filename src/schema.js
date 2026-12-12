@@ -159,7 +159,7 @@ WHERE b.school_id IS NULL
     HAVING COUNT(DISTINCT tba.school_id) > 1
   );
 
-DO $
+DO $$
 DECLARE unresolved_count integer;
 BEGIN
   SELECT COUNT(*) INTO unresolved_count FROM books WHERE school_id IS NULL;
@@ -168,7 +168,7 @@ BEGIN
       'School ownership migration stopped: % legacy book(s) have no unambiguous school. Resolve shared or orphaned book ownership before retrying.',
       unresolved_count;
   END IF;
-END $;
+END $$;
 ALTER TABLE books ALTER COLUMN school_id SET NOT NULL;
 ALTER TABLE teacher_assignment_grades DROP CONSTRAINT IF EXISTS teacher_assignment_grades_assignment_id_grade_book_id_key;
 CREATE UNIQUE INDEX IF NOT EXISTS uq_assignment_grade_book_section
