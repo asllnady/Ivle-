@@ -21,4 +21,71 @@ ALTER TABLE books ADD COLUMN IF NOT EXISTS pdf_pages int NOT NULL DEFAULT 0;
 ALTER TABLE books ADD COLUMN IF NOT EXISTS pdf_uploaded_at timestamptz;
 ALTER TABLE lessons_chunks ADD COLUMN IF NOT EXISTS source_type text NOT NULL DEFAULT 'manual';
 CREATE INDEX IF NOT EXISTS idx_chunks_source_type ON lessons_chunks(book_id,source_type);
+-- Flexible teacher-to-subject assignments with one or more grade/book mappings.
+CREATE TABLE IF NOT EXISTS teacher_assignments (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+ school_id uuid NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+ teacher_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ subject text NOT NULL,
+ status text NOT NULL DEFAULT 'active' CHECK(status IN ('active','inactive')),
+ created_by uuid REFERENCES users(id) ON DELETE SET NULL,
+ created_at timestamptz NOT NULL DEFAULT now(),
+ UNIQUE(school_id,teacher_id,subject)
+);
+CREATE TABLE IF NOT EXISTS teacher_assignment_grades (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+ assignment_id uuid NOT NULL REFERENCES teacher_assignments(id) ON DELETE CASCADE,
+ grade text NOT NULL,
+ book_id uuid NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+ status text NOT NULL DEFAULT 'active' CHECK(status IN ('active','inactive')),
+ created_at timestamptz NOT NULL DEFAULT now(),
+ UNIQUE(assignment_id,grade,book_id)
+);
+CREATE INDEX IF NOT EXISTS idx_assignment_grades_book_grade ON teacher_assignment_grades(book_id,grade,status);
+CREATE INDEX IF NOT EXISTS idx_assignments_school_teacher ON teacher_assignments(school_id,teacher_id,status);
+-- Migrate legacy one-row-per-grade assignments without deleting the old data.
+INSERT INTO teacher_assignments(school_id,teacher_id,subject)
+SELECT DISTINCT a.school_id,a.teacher_id,b.subject
+FROM teacher_book_assignments a JOIN books b ON b.id=a.book_id
+ON CONFLICT(school_id,teacher_id,subject) DO NOTHING;
+INSERT INTO teacher_assignment_grades(assignment_id,grade,book_id)
+SELECT ta.id,a.grade,a.book_id
+FROM teacher_book_assignments a JOIN books b ON b.id=a.book_id
+JOIN teacher_assignments ta ON ta.school_id=a.school_id AND ta.teacher_id=a.teacher_id AND ta.subject=b.subject
+ON CONFLICT(assignment_id,grade,book_id) DO NOTHING;
+CREATE TABLE IF NOT EXISTS teacher_lesson_sessions (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+ school_id uuid NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+ teacher_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ assignment_id uuid NOT NULL REFERENCES teacher_assignments(id) ON DELETE CASCADE,
+ grade text NOT NULL,
+ book_id uuid NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+ unit_id uuid REFERENCES units(id) ON DELETE SET NULL,
+ title text NOT NULL DEFAULT 'شرح الدرس',
+ lesson_title text NOT NULL DEFAULT '',
+ status text NOT NULL DEFAULT 'draft' CHECK(status IN ('draft','published')),
+ created_at timestamptz NOT NULL DEFAULT now(),
+ updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_teacher_sessions_owner ON teacher_lesson_sessions(school_id,teacher_id,book_id,grade,updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_teacher_sessions_published ON teacher_lesson_sessions(school_id,book_id,grade,status);
+CREATE TABLE IF NOT EXISTS whiteboard_pages (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+ session_id uuid NOT NULL REFERENCES teacher_lesson_sessions(id) ON DELETE CASCADE,
+ page_number integer NOT NULL,
+ elements jsonb NOT NULL DEFAULT '[]'::jsonb,
+ updated_at timestamptz NOT NULL DEFAULT now(),
+ UNIQUE(session_id,page_number)
+);
+CREATE TABLE IF NOT EXISTS teacher_lesson_notes (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+ session_id uuid NOT NULL REFERENCES teacher_lesson_sessions(id) ON DELETE CASCADE,
+ teacher_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ visibility text NOT NULL DEFAULT 'private' CHECK(visibility IN ('private','published')),
+ content text NOT NULL,
+ created_at timestamptz NOT NULL DEFAULT now(),
+ updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_lesson_notes_session_visibility ON teacher_lesson_notes(session_id,visibility);
+
 `;
