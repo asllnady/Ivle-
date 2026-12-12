@@ -52,7 +52,7 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     const enrollmentFailureSuffix = randomUUID().replaceAll('-', '');
     enrollmentFailureFunction = 'test_fail_enrollment_' + enrollmentFailureSuffix;
     enrollmentFailureTrigger = 'test_fail_enrollment_trigger_' + enrollmentFailureSuffix;
-    await pool.query(`CREATE FUNCTION ${enrollmentFailureFunction}() RETURNS trigger LANGUAGE plpgsql AS $function$ BEGIN IF NEW.grade = 'INTEGRATION_FAIL_ENROLLMENT' THEN RAISE EXCEPTION 'forced enrollment failure'; END IF; RETURN NEW; END $functionimport test from 'node:test';
+    await pool.query("CREATE FUNCTION " + enrollmentFailureFunction + "() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN IF NEW.grade = ''INTEGRATION_FAIL_ENROLLMENT'' THEN RAISE EXCEPTION ''forced enrollment failure''; END IF; RETURN NEW; END'");import test from 'node:test';
 import { randomUUID } from 'node:crypto';
 import assert from 'node:assert/strict';
 import pg from 'pg';
