@@ -9,6 +9,25 @@ permissions:
 jobs:
   syntax:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: platform_test
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d platform_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/platform_test
+      JWT_SECRET: integration-test-secret-with-enough-length
+      PORT: 8000
+      TEST_BASE_URL: http://127.0.0.1:8000
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -18,3 +37,17 @@ jobs:
       - run: npm ci
       - run: npm run check
       - run: npm test
+      - name: Start API for PostgreSQL integration tests
+        run: |
+          node src/server.js > /tmp/platform-server.log 2>&1 &
+          echo $! > /tmp/platform-server.pid
+          for i in {1..30}; do
+            if curl --silent --fail http://127.0.0.1:8000/health; then
+              exit 0
+            fi
+            sleep 2
+          done
+          cat /tmp/platform-server.log
+          exit 1
+      - name: Run PostgreSQL API integration tests
+        run: npm run test:integration
