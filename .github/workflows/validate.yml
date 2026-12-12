@@ -50,4 +50,4 @@ jobs:
           cat /tmp/platform-server.log
           exit 1
       - name: Run PostgreSQL API integration tests
-        run: npm run test:integration
+        run: RUN_POSTGRES_INTEGRATION=1 npm run test:integration
