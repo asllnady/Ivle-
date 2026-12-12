@@ -5,7 +5,7 @@ import pg from 'pg';
 import jwt from 'jsonwebtoken';
 
 const enabled = process.env.RUN_POSTGRES_INTEGRATION === '1';
-test('PostgreSQL integration: schools, sections, lessons, messaging and homework stay isolated', { skip: !enabled }, { timeout: 30000 }, async () => {
+test('PostgreSQL integration: schools, sections, lessons, messaging and homework stay isolated', { skip: !enabled, timeout: 30000 }, async () => {
   assert.ok(process.env.DATABASE_URL, 'DATABASE_URL is required');
   assert.ok(process.env.JWT_SECRET, 'JWT_SECRET is required');
   const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
