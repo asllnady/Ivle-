@@ -1,11 +1,11 @@
 export const schema = `
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 CREATE TABLE IF NOT EXISTS schools (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), name text NOT NULL, status text NOT NULL DEFAULT 'active' CHECK(status IN ('active','suspended')), created_at timestamptz NOT NULL DEFAULT now());
-CREATE TABLE IF NOT EXISTS users (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), school_id uuid REFERENCES schools(id) ON DELETE CASCADE, full_name text NOT NULL, login_id text NOT NULL UNIQUE, password_hash text NOT NULL, role text NOT NULL CHECK(role IN ('super_admin','school_admin','teacher','student')), must_change_password boolean NOT NULL DEFAULT true, is_active boolean NOT NULL DEFAULT true, grade text, created_at timestamptz NOT NULL DEFAULT now(), CHECK ((role='super_admin' AND school_id IS NULL) OR (role<>'super_admin' AND school_id IS NOT NULL)));
+CREATE TABLE IF NOT EXISTS users (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), school_id uuid REFERENCES schools(id) ON DELETE CASCADE, full_name text NOT NULL, login_id text NOT NULL UNIQUE, password_hash text NOT NULL, role text NOT NULL CHECK(role IN ('super_admin','school_admin','teacher','student')), must_change_password boolean NOT NULL DEFAULT true, is_active boolean NOT NULL DEFAULT true, grade text, section text, created_at timestamptz NOT NULL DEFAULT now(), CHECK ((role='super_admin' AND school_id IS NULL) OR (role<>'super_admin' AND school_id IS NOT NULL)));
 CREATE INDEX IF NOT EXISTS idx_users_school_role ON users(school_id, role);
 CREATE TABLE IF NOT EXISTS enrollments (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), school_id uuid NOT NULL REFERENCES schools(id) ON DELETE CASCADE, student_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE, grade text NOT NULL, section text, academic_year text NOT NULL, status text NOT NULL DEFAULT 'active', UNIQUE(school_id,student_id,academic_year));
 CREATE INDEX IF NOT EXISTS idx_enrollments_school_grade ON enrollments(school_id,grade,section);
-CREATE TABLE IF NOT EXISTS books (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), title text NOT NULL, subject text NOT NULL, grade text NOT NULL, created_by uuid REFERENCES users(id) ON DELETE SET NULL, created_at timestamptz NOT NULL DEFAULT now());
+CREATE TABLE IF NOT EXISTS books (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), school_id uuid NOT NULL REFERENCES schools(id) ON DELETE CASCADE, title text NOT NULL, subject text NOT NULL, grade text NOT NULL, created_by uuid REFERENCES users(id) ON DELETE SET NULL, created_at timestamptz NOT NULL DEFAULT now());
 CREATE TABLE IF NOT EXISTS units (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), book_id uuid NOT NULL REFERENCES books(id) ON DELETE CASCADE, unit_number int NOT NULL, title text NOT NULL, UNIQUE(book_id,unit_number));
 CREATE TABLE IF NOT EXISTS lessons_chunks (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), book_id uuid NOT NULL REFERENCES books(id) ON DELETE CASCADE, unit_id uuid REFERENCES units(id) ON DELETE CASCADE, lesson_title text NOT NULL, page_number int NOT NULL, content text NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_chunks_book_unit_page ON lessons_chunks(book_id,unit_id,page_number);
@@ -36,6 +36,7 @@ CREATE TABLE IF NOT EXISTS teacher_assignment_grades (
  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
  assignment_id uuid NOT NULL REFERENCES teacher_assignments(id) ON DELETE CASCADE,
  grade text NOT NULL,
+ section text,
  book_id uuid NOT NULL REFERENCES books(id) ON DELETE CASCADE,
  status text NOT NULL DEFAULT 'active' CHECK(status IN ('active','inactive')),
  created_at timestamptz NOT NULL DEFAULT now(),
@@ -59,6 +60,7 @@ CREATE TABLE IF NOT EXISTS teacher_lesson_sessions (
  teacher_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
  assignment_id uuid NOT NULL REFERENCES teacher_assignments(id) ON DELETE CASCADE,
  grade text NOT NULL,
+ section text,
  book_id uuid NOT NULL REFERENCES books(id) ON DELETE CASCADE,
  unit_id uuid REFERENCES units(id) ON DELETE SET NULL,
  title text NOT NULL DEFAULT 'شرح الدرس',
