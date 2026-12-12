@@ -54,6 +54,30 @@ window.renderAdminAssignments=async function(){
  $('#assignmentForm').onsubmit=async e=>{e.preventDefault();try{const grades=[...$('#gradeBookRows').querySelectorAll('[data-grade-check]:checked')].map(ch=>({grade:ch.dataset.gradeCheck,book_id:$('#gradeBookRows').querySelector('[data-grade-book="'+CSS.escape(ch.dataset.gradeCheck)+'"]').value,section:$('#gradeBookRows').querySelector('[data-grade-section="'+CSS.escape(ch.dataset.gradeCheck)+'"]').value.trim()||null}));if(!grades.length)throw Error('حدد صفاً واحداً على الأقل');await api('/api/teacher/assignments',{method:'POST',body:JSON.stringify({teacher_id:$('#assignTeacher').value,subject:subjectSelect.value,grades})});alert('تم إسناد المقرر للمعلم');await refresh();}catch(x){showError(x)}};
  await refresh();
 };
+function lessonContentHtml(value){
+ const escText=function(s){return String(s??'').replace(/[&<>"']/g,function(ch){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch];});};
+ return String(value||'').split(/\r?\n/).map(function(line){
+  const image=line.match(/^!\[([^\]]*)\]\((https:\/\/[^\s)]+)\)$/i);
+  if(image)return '<p><img class="lesson-image" src="'+escText(image[2])+'" alt="'+escText(image[1])+'" loading="lazy"></p>';
+  if(/^###\s+/.test(line))return '<h4>'+escText(line.replace(/^###\s+/,''))+'</h4>';
+  if(/^##\s+/.test(line))return '<h3>'+escText(line.replace(/^##\s+/,''))+'</h3>';
+  if(/^#\s+/.test(line))return '<h2>'+escText(line.replace(/^#\s+/,''))+'</h2>';
+  if(/^\s*-\s+/.test(line))return '<li>'+escText(line.replace(/^\s*-\s+/,''))+'</li>';
+  if(!line.trim())return '<div class="lesson-spacer"></div>';
+  return '<p>'+escText(line).replace(/\*\*(.+?)\*\*/g,'<strong>$1</strong>')+'</p>';
+ }).join('');
+}
 window.renderStudentLessons=async function(){
- const box=$('#studentLessons');if(!box)return;try{const lessons=await api('/api/student/lessons');box.innerHTML=lessons.map(s=>`<div class="item"><b>${esc(s.lesson_title)}</b><p>${esc(s.book_title)} · ${esc(s.grade)} · ${esc(s.unit_title||'')}</p><button type="button" data-student-lesson="${s.id}">مشاهدة شرح المعلم</button></div>`).join('')||'<p class="muted">لا توجد شروحات منشورة لمقرراتك حالياً.</p>';box.querySelectorAll('[data-student-lesson]').forEach(b=>b.onclick=async()=>{try{const s=await api('/api/student/lessons/'+b.dataset.studentLesson);let viewer=$('#studentLessonViewer');if(!viewer){viewer=document.createElement('section');viewer.id='studentLessonViewer';viewer.className='panel';box.after(viewer);}viewer.innerHTML=`<h3>${esc(s.lesson_title)}</h3><p class="muted">${esc(s.book_title)} · ${esc(s.grade)}</p>${(s.pages||[]).map(p=>`<div class="student-board-page"><canvas class="studentCanvas" data-elements="${esc(JSON.stringify(p.elements))}"></canvas><small>صفحة ${p.page_number}</small></div>`).join('')}${(s.notes||[]).map(n=>`<div class="notice"><b>ملاحظة المعلم</b><p>${esc(n.content)}</p></div>`).join('')}`;viewer.querySelectorAll('canvas').forEach(c=>{try{boardDraw(c,JSON.parse(c.dataset.elements));}catch{}});viewer.scrollIntoView({behavior:'smooth',block:'start'});}catch(x){showError(x)}});}catch(e){box.textContent=e.message||'تعذر تحميل الشروحات';}
+ const box=$('#studentLessons');if(!box)return;try{
+  const lessons=await api('/api/student/lessons');
+  box.innerHTML=lessons.map(function(s){return '<div class="item"><b>'+esc(s.lesson_title)+'</b><p>'+esc(s.book_title)+' · '+esc(s.grade)+' · '+esc(s.unit_title||'')+'</p><button type="button" data-student-lesson="'+esc(s.id)+'">مشاهدة شرح المعلم</button></div>';}).join('')||'<p class="muted">لا توجد شروحات منشورة لمقرراتك حالياً.</p>';
+  box.querySelectorAll('[data-student-lesson]').forEach(function(b){b.onclick=async function(){try{
+   const s=await api('/api/student/lessons/'+b.dataset.studentLesson);let viewer=$('#studentLessonViewer');
+   if(!viewer){viewer=document.createElement('section');viewer.id='studentLessonViewer';viewer.className='panel';box.after(viewer);}
+   const content=s.lesson_content?'<article class="lesson-content">'+lessonContentHtml(s.lesson_content)+'</article>':(s.pages||[]).map(function(p){return '<div class="student-board-page"><canvas class="studentCanvas" data-elements="'+esc(JSON.stringify(p.elements))+'"></canvas><small>صفحة '+p.page_number+'</small></div>';}).join('');
+   viewer.innerHTML='<h3>'+esc(s.lesson_title)+'</h3><p class="muted">'+esc(s.book_title)+' · '+esc(s.grade)+'</p>'+content+(s.notes||[]).map(function(n){return '<div class="notice"><b>ملاحظة المعلم</b><p>'+esc(n.content)+'</p></div>';}).join('');
+   viewer.querySelectorAll('canvas').forEach(function(canvas){try{boardDraw(canvas,JSON.parse(canvas.dataset.elements));}catch{}});
+   viewer.scrollIntoView({behavior:'smooth',block:'start'});
+  }catch(x){showError(x);}};});
+ }catch(e){box.textContent=e.message||'تعذر تحميل الشروحات';}
 };
