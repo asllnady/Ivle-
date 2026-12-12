@@ -120,7 +120,7 @@ CREATE INDEX IF NOT EXISTS idx_sessions_assignment_teacher
  ON teacher_lesson_sessions(assignment_id,school_id,teacher_id);
 CREATE UNIQUE INDEX IF NOT EXISTS uq_teacher_assignments_scope_identity
  ON teacher_assignments(id,school_id,teacher_id);
-DO $
+DO $migration$
 BEGIN
  IF NOT EXISTS (
    SELECT 1 FROM pg_constraint
@@ -133,6 +133,6 @@ BEGIN
     REFERENCES teacher_assignments(id,school_id,teacher_id)
     NOT VALID;
  END IF;
-END $;
+END $migration$;
 
 `;
