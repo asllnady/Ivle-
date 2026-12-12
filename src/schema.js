@@ -1,11 +1,11 @@
 export const schema = `
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 CREATE TABLE IF NOT EXISTS schools (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), name text NOT NULL, status text NOT NULL DEFAULT 'active' CHECK(status IN ('active','suspended')), created_at timestamptz NOT NULL DEFAULT now());
-CREATE TABLE IF NOT EXISTS users (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), school_id uuid REFERENCES schools(id) ON DELETE CASCADE, full_name text NOT NULL, login_id text NOT NULL UNIQUE, password_hash text NOT NULL, role text NOT NULL CHECK(role IN ('super_admin','school_admin','teacher','student')), must_change_password boolean NOT NULL DEFAULT true, is_active boolean NOT NULL DEFAULT true, grade text, created_at timestamptz NOT NULL DEFAULT now(), CHECK ((role='super_admin' AND school_id IS NULL) OR (role<>'super_admin' AND school_id IS NOT NULL)));
+CREATE TABLE IF NOT EXISTS users (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), school_id uuid REFERENCES schools(id) ON DELETE CASCADE, full_name text NOT NULL, login_id text NOT NULL UNIQUE, password_hash text NOT NULL, role text NOT NULL CHECK(role IN ('super_admin','school_admin','teacher','student')), must_change_password boolean NOT NULL DEFAULT true, is_active boolean NOT NULL DEFAULT true, grade text, section text, created_at timestamptz NOT NULL DEFAULT now(), CHECK ((role='super_admin' AND school_id IS NULL) OR (role<>'super_admin' AND school_id IS NOT NULL)));
 CREATE INDEX IF NOT EXISTS idx_users_school_role ON users(school_id, role);
 CREATE TABLE IF NOT EXISTS enrollments (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), school_id uuid NOT NULL REFERENCES schools(id) ON DELETE CASCADE, student_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE, grade text NOT NULL, section text, academic_year text NOT NULL, status text NOT NULL DEFAULT 'active', UNIQUE(school_id,student_id,academic_year));
 CREATE INDEX IF NOT EXISTS idx_enrollments_school_grade ON enrollments(school_id,grade,section);
-CREATE TABLE IF NOT EXISTS books (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), title text NOT NULL, subject text NOT NULL, grade text NOT NULL, created_by uuid REFERENCES users(id) ON DELETE SET NULL, created_at timestamptz NOT NULL DEFAULT now());
+CREATE TABLE IF NOT EXISTS books (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), school_id uuid NOT NULL REFERENCES schools(id) ON DELETE CASCADE, title text NOT NULL, subject text NOT NULL, grade text NOT NULL, created_by uuid REFERENCES users(id) ON DELETE SET NULL, created_at timestamptz NOT NULL DEFAULT now());
 CREATE TABLE IF NOT EXISTS units (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), book_id uuid NOT NULL REFERENCES books(id) ON DELETE CASCADE, unit_number int NOT NULL, title text NOT NULL, UNIQUE(book_id,unit_number));
 CREATE TABLE IF NOT EXISTS lessons_chunks (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), book_id uuid NOT NULL REFERENCES books(id) ON DELETE CASCADE, unit_id uuid REFERENCES units(id) ON DELETE CASCADE, lesson_title text NOT NULL, page_number int NOT NULL, content text NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_chunks_book_unit_page ON lessons_chunks(book_id,unit_id,page_number);
@@ -36,6 +36,7 @@ CREATE TABLE IF NOT EXISTS teacher_assignment_grades (
  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
  assignment_id uuid NOT NULL REFERENCES teacher_assignments(id) ON DELETE CASCADE,
  grade text NOT NULL,
+ section text,
  book_id uuid NOT NULL REFERENCES books(id) ON DELETE CASCADE,
  status text NOT NULL DEFAULT 'active' CHECK(status IN ('active','inactive')),
  created_at timestamptz NOT NULL DEFAULT now(),
@@ -43,22 +44,13 @@ CREATE TABLE IF NOT EXISTS teacher_assignment_grades (
 );
 CREATE INDEX IF NOT EXISTS idx_assignment_grades_book_grade ON teacher_assignment_grades(book_id,grade,status);
 CREATE INDEX IF NOT EXISTS idx_assignments_school_teacher ON teacher_assignments(school_id,teacher_id,status);
--- Migrate legacy one-row-per-grade assignments without deleting the old data.
-INSERT INTO teacher_assignments(school_id,teacher_id,subject)
-SELECT DISTINCT a.school_id,a.teacher_id,b.subject
-FROM teacher_book_assignments a JOIN books b ON b.id=a.book_id
-ON CONFLICT(school_id,teacher_id,subject) DO NOTHING;
-INSERT INTO teacher_assignment_grades(assignment_id,grade,book_id)
-SELECT ta.id,a.grade,a.book_id
-FROM teacher_book_assignments a JOIN books b ON b.id=a.book_id
-JOIN teacher_assignments ta ON ta.school_id=a.school_id AND ta.teacher_id=a.teacher_id AND ta.subject=b.subject
-ON CONFLICT(assignment_id,grade,book_id) DO NOTHING;
 CREATE TABLE IF NOT EXISTS teacher_lesson_sessions (
  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
  school_id uuid NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
  teacher_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
  assignment_id uuid NOT NULL REFERENCES teacher_assignments(id) ON DELETE CASCADE,
  grade text NOT NULL,
+ section text,
  book_id uuid NOT NULL REFERENCES books(id) ON DELETE CASCADE,
  unit_id uuid REFERENCES units(id) ON DELETE SET NULL,
  title text NOT NULL DEFAULT 'شرح الدرس',
@@ -88,4 +80,31 @@ CREATE TABLE IF NOT EXISTS teacher_lesson_notes (
 );
 CREATE INDEX IF NOT EXISTS idx_lesson_notes_session_visibility ON teacher_lesson_notes(session_id,visibility);
 
+
+-- School-owned curriculum: one-time reset of the former global library.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS section text;
+ALTER TABLE books ADD COLUMN IF NOT EXISTS school_id uuid REFERENCES schools(id) ON DELETE CASCADE;
+ALTER TABLE teacher_assignment_grades ADD COLUMN IF NOT EXISTS section text;
+ALTER TABLE teacher_lesson_sessions ADD COLUMN IF NOT EXISTS section text;
+CREATE TABLE IF NOT EXISTS app_migrations (name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now());
+DO $$
+BEGIN
+ IF NOT EXISTS (SELECT 1 FROM app_migrations WHERE name='2026-12-school-owned-empty-curriculum') THEN
+   DELETE FROM student_questions;
+   DELETE FROM books;
+   DELETE FROM teacher_assignments WHERE NOT EXISTS (
+     SELECT 1 FROM teacher_assignment_grades ag WHERE ag.assignment_id=teacher_assignments.id
+   );
+   UPDATE users u SET section=en.section
+   FROM enrollments en
+   WHERE u.role='student' AND u.section IS NULL AND en.student_id=u.id AND en.school_id=u.school_id
+     AND en.id=(SELECT e2.id FROM enrollments e2 WHERE e2.student_id=u.id AND e2.school_id=u.school_id ORDER BY e2.academic_year DESC LIMIT 1);
+   INSERT INTO app_migrations(name) VALUES('2026-12-school-owned-empty-curriculum');
+ END IF;
+END $$;
+ALTER TABLE books ALTER COLUMN school_id SET NOT NULL;
+ALTER TABLE teacher_assignment_grades DROP CONSTRAINT IF EXISTS teacher_assignment_grades_assignment_id_grade_book_id_key;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_assignment_grade_book_section
+ ON teacher_assignment_grades(assignment_id,grade,book_id,COALESCE(section,''));
+CREATE INDEX IF NOT EXISTS idx_books_school_subject_grade ON books(school_id,subject,grade);
 `;
