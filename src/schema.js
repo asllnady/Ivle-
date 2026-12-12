@@ -87,6 +87,40 @@ ALTER TABLE books ADD COLUMN IF NOT EXISTS school_id uuid REFERENCES schools(id)
 ALTER TABLE teacher_assignment_grades ADD COLUMN IF NOT EXISTS section text;
 ALTER TABLE teacher_lesson_sessions ADD COLUMN IF NOT EXISTS section text;
 ALTER TABLE teacher_lesson_sessions ADD COLUMN IF NOT EXISTS lesson_content text NOT NULL DEFAULT '';
+-- Direct teacher/student lesson messaging and per-assignment lesson schedule.
+CREATE TABLE IF NOT EXISTS lesson_conversations (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+ school_id uuid NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+ lesson_id uuid NOT NULL REFERENCES teacher_lesson_sessions(id) ON DELETE CASCADE,
+ student_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ teacher_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ created_at timestamptz NOT NULL DEFAULT now(),
+ updated_at timestamptz NOT NULL DEFAULT now(),
+ UNIQUE(lesson_id,student_id)
+);
+CREATE TABLE IF NOT EXISTS lesson_messages (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+ conversation_id uuid NOT NULL REFERENCES lesson_conversations(id) ON DELETE CASCADE,
+ sender_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ sender_role text NOT NULL CHECK(sender_role IN ('student','teacher')),
+ message text NOT NULL CHECK(length(trim(message)) BETWEEN 1 AND 5000),
+ created_at timestamptz NOT NULL DEFAULT now(),
+ read_at timestamptz
+);
+CREATE INDEX IF NOT EXISTS idx_lesson_conversations_teacher ON lesson_conversations(school_id,teacher_id,updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_lesson_messages_conversation ON lesson_messages(conversation_id,created_at);
+CREATE TABLE IF NOT EXISTS lesson_schedule (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+ school_id uuid NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+ lesson_id uuid NOT NULL REFERENCES teacher_lesson_sessions(id) ON DELETE CASCADE,
+ assignment_id uuid NOT NULL REFERENCES teacher_assignments(id) ON DELETE CASCADE,
+ teacher_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ scheduled_at timestamptz NOT NULL,
+ created_at timestamptz NOT NULL DEFAULT now(),
+ updated_at timestamptz NOT NULL DEFAULT now(),
+ UNIQUE(lesson_id)
+);
+CREATE INDEX IF NOT EXISTS idx_lesson_schedule_assignment_date ON lesson_schedule(school_id,assignment_id,scheduled_at);
 CREATE TABLE IF NOT EXISTS app_migrations (name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now());
 DO $$
 BEGIN
