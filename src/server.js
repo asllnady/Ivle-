@@ -12,7 +12,7 @@ const app=express(); app.use(helmet({contentSecurityPolicy:false})); app.use(cor
 const pool=new Pool({connectionString:process.env.DATABASE_URL,ssl:process.env.DATABASE_URL?.includes('localhost')?false:{rejectUnauthorized:false}});
 const q=(sql,params=[])=>pool.query(sql,params);
 const pin=()=>String(randomInt(100000,1000000));
-const tokenFor=u=>jwt.sign({sub:u.id,role:u.role,school_id:u.school_id,grade:u.grade||null,must_change_password:!!u.must_change_password},process.env.JWT_SECRET,{expiresIn:'12h',issuer:'unified-learning-platform'});
+const tokenFor=u=>jwt.sign({sub:u.id,role:u.role,school_id:u.school_id,grade:u.grade||null,section:u.section||null,must_change_password:!!u.must_change_password},process.env.JWT_SECRET,{expiresIn:'12h',issuer:'unified-learning-platform'});
 function auth(req,res,next){try{const h=req.headers.authorization||'';const t=h.startsWith('Bearer ')?h.slice(7):'';req.user=jwt.verify(t,process.env.JWT_SECRET,{issuer:'unified-learning-platform'});if(req.user.must_change_password&&!['/api/me','/api/auth/change-password'].includes(req.path))return res.status(403).json({error:'password_change_required'});next()}catch{return res.status(401).json({error:'unauthorized'})}}
 const allow=(...roles)=>(req,res,next)=>roles.includes(req.user.role)?next():res.status(403).json({error:'forbidden'});
 const sameSchool=(req,res,next)=>{if(req.user.role==='super_admin'||req.params.schoolId===req.user.school_id)return next();return res.status(403).json({error:'school_scope_violation'})};
