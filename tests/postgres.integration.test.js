@@ -1,4 +1,3 @@
-import test from 'node:test';
 import { randomUUID } from 'node:crypto';
 import assert from 'node:assert/strict';
 import pg from 'pg';
@@ -52,59 +51,7 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     const enrollmentFailureSuffix = randomUUID().replaceAll('-', '');
     enrollmentFailureFunction = 'test_fail_enrollment_' + enrollmentFailureSuffix;
     enrollmentFailureTrigger = 'test_fail_enrollment_trigger_' + enrollmentFailureSuffix;
-    await pool.query("CREATE FUNCTION " + enrollmentFailureFunction + "() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN IF NEW.grade = ''INTEGRATION_FAIL_ENROLLMENT'' THEN RAISE EXCEPTION ''forced enrollment failure''; END IF; RETURN NEW; END'");import test from 'node:test';
-import { randomUUID } from 'node:crypto';
-import assert from 'node:assert/strict';
-import pg from 'pg';
-import jwt from 'jsonwebtoken';
-
-const enabled = process.env.RUN_POSTGRES_INTEGRATION === '1';
-test('PostgreSQL integration: schools, sections, lessons, messaging and homework stay isolated', { skip: !enabled, timeout: 30000 }, async () => {
-  assert.ok(process.env.DATABASE_URL, 'DATABASE_URL is required');
-  assert.ok(process.env.JWT_SECRET, 'JWT_SECRET is required');
-  const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
-  const base = process.env.TEST_BASE_URL || 'http://127.0.0.1:8000';
-  const createdSchoolIds = [];
-  let enrollmentFailureFunction = null;
-  let enrollmentFailureTrigger = null;
-  const token = (user) => jwt.sign({
-    sub: user.id, role: user.role, school_id: user.school_id,
-    grade: user.grade ?? null, section: user.section ?? null,
-    must_change_password: false
-  }, process.env.JWT_SECRET, { expiresIn: '1h', issuer: 'unified-learning-platform' });
-  const request = async (path, user, method = 'GET', body) => {
-    const response = await fetch(base + path, {
-      method,
-      headers: {
-        authorization: 'Bearer ' + token(user),
-        ...(body === undefined ? {} : { 'content-type': 'application/json' })
-      },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) })
-    });
-    const text = await response.text();
-    let data;
-    try { data = text ? JSON.parse(text) : null; } catch { data = text; }
-    return { status: response.status, data };
-  };
-  const addUser = async (schoolId, name, role, grade = null, section = null) => {
-    const r = await pool.query(
-      'INSERT INTO users(school_id,full_name,login_id,password_hash,role,grade,section,must_change_password) VALUES($1,$2,$3,$4,$5,$6,$7,false) RETURNING id,school_id,role,grade,section',
-      [schoolId, name, name.toLowerCase().replace(/[^a-z0-9]/g, '') + '-' + randomUUID(), 'integration-test-hash', role, grade, section]
-    );
-    return r.rows[0];
-  };
-  const addSchool = async (name) => {
-    const r = await pool.query('INSERT INTO schools(name) VALUES($1) RETURNING id', [name]);
-    createdSchoolIds.push(r.rows[0].id);
-    return r.rows[0].id;
-  };
-  try {
-    const health = await fetch(base + '/health');
-    assert.equal(health.status, 200, 'application must be ready before integration tests');
-
-    const schoolA = await addSchool('Integration School A ' + randomUUID());
-    const enrollmentFailureSuffix = randomUUID().replaceAll('-', '');
-);
+    await pool.query("CREATE FUNCTION " + enrollmentFailureFunction + "() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN IF NEW.grade = ''INTEGRATION_FAIL_ENROLLMENT'' THEN RAISE EXCEPTION ''forced enrollment failure''; END IF; RETURN NEW; END'");
     await pool.query(`CREATE TRIGGER ${enrollmentFailureTrigger} BEFORE INSERT ON enrollments FOR EACH ROW EXECUTE FUNCTION ${enrollmentFailureFunction}()`);
 
     const schoolB = await addSchool('Integration School B ' + randomUUID());
