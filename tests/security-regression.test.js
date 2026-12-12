@@ -29,8 +29,8 @@ test('teacher homework operations require the exact active assignment and sectio
     for (const condition of [
       "ta.status='active'",
       "ag.status='active'",
-      'ta.school_id=h.school_id',
-      'ta.teacher_id=h.teacher_id',
+      path === '/api/teacher/lessons/:id/homework' ? 'ta.school_id=s.school_id' : 'ta.school_id=h.school_id',
+      path === '/api/teacher/lessons/:id/homework' ? 'ta.teacher_id=s.teacher_id' : 'ta.teacher_id=h.teacher_id',
       'ag.section IS NOT DISTINCT FROM s.section',
       'ag.grade=s.grade',
       'ag.book_id=s.book_id'
