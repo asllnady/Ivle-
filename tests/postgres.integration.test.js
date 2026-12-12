@@ -113,6 +113,16 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     assert.equal((await request('/api/student/lessons/' + lessonB + '/messages', studentA)).status, 200);
     assert.equal((await request('/api/student/lessons/' + lessonC + '/messages', studentA, 'POST', { message: 'Unauthorized' })).status, 404);
 
+    const scheduledAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+    const scheduled = await request('/api/teacher/lessons/' + lessonA + '/schedule', teacherA, 'POST', {
+      scheduled_at: scheduledAt
+    });
+    assert.equal(scheduled.status, 201, 'owning teacher can schedule their lesson');
+    assert.equal(scheduled.data.lesson_id, lessonA);
+    assert.equal((await request('/api/teacher/lessons/' + lessonA + '/schedule', teacherB, 'POST', {
+      scheduled_at: scheduledAt
+    })).status, 404, 'a teacher from another school cannot schedule this lesson');
+
     const homeworkA = await request('/api/teacher/lessons/' + lessonA + '/homework', teacherA, 'POST', {
       title: 'Section A homework', instructions: 'Answer the question', status: 'published',
       questions: [{ question_text: 'What is 2 + 2?', question_type: 'text' }]
