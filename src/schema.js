@@ -44,16 +44,6 @@ CREATE TABLE IF NOT EXISTS teacher_assignment_grades (
 );
 CREATE INDEX IF NOT EXISTS idx_assignment_grades_book_grade ON teacher_assignment_grades(book_id,grade,status);
 CREATE INDEX IF NOT EXISTS idx_assignments_school_teacher ON teacher_assignments(school_id,teacher_id,status);
--- Migrate legacy one-row-per-grade assignments without deleting the old data.
-INSERT INTO teacher_assignments(school_id,teacher_id,subject)
-SELECT DISTINCT a.school_id,a.teacher_id,b.subject
-FROM teacher_book_assignments a JOIN books b ON b.id=a.book_id
-ON CONFLICT(school_id,teacher_id,subject) DO NOTHING;
-INSERT INTO teacher_assignment_grades(assignment_id,grade,book_id)
-SELECT ta.id,a.grade,a.book_id
-FROM teacher_book_assignments a JOIN books b ON b.id=a.book_id
-JOIN teacher_assignments ta ON ta.school_id=a.school_id AND ta.teacher_id=a.teacher_id AND ta.subject=b.subject
-ON CONFLICT(assignment_id,grade,book_id) DO NOTHING;
 CREATE TABLE IF NOT EXISTS teacher_lesson_sessions (
  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
  school_id uuid NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
