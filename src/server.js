@@ -16,6 +16,35 @@ const tokenFor=u=>jwt.sign({sub:u.id,role:u.role,school_id:u.school_id,grade:u.g
 async function auth(req,res,next){try{const h=req.headers.authorization||'';const t=h.startsWith('Bearer ')?h.slice(7):'';const claims=jwt.verify(t,process.env.JWT_SECRET,{issuer:'unified-learning-platform'});const current=await q('SELECT u.id,u.role,u.school_id,u.is_active,u.must_change_password,u.grade,u.section,s.status AS school_status FROM users u LEFT JOIN schools s ON s.id=u.school_id WHERE u.id=$1',[claims.sub]);if(!current.rowCount||!current.rows[0].is_active||current.rows[0].role!==claims.role||current.rows[0].school_id!==claims.school_id)return res.status(401).json({error:'account_inactive_or_changed'});const user=current.rows[0];if(user.role!=='super_admin'&&user.school_status!=='active')return res.status(403).json({error:'school_suspended'});req.user={...claims,grade:user.grade||null,section:user.section||null,must_change_password:user.must_change_password};if(req.user.must_change_password&&!['/api/me','/api/auth/change-password'].includes(req.path))return res.status(403).json({error:'password_change_required'});next()}catch(e){if(e?.name==='JsonWebTokenError'||e?.name==='TokenExpiredError'||e?.name==='NotBeforeError')return res.status(401).json({error:'unauthorized'});console.error('authentication_lookup_failed',e);return res.status(503).json({error:'authentication_unavailable'})}}
 const allow=(...roles)=>(req,res,next)=>roles.includes(req.user.role)?next():res.status(403).json({error:'forbidden'});
 const sameSchool=(req,res,next)=>{if(req.user.role==='super_admin'||req.params.schoolId===req.user.school_id)return next();return res.status(403).json({error:'school_scope_violation'})};
+/* School-admin assessment overview and year-preserving result reports. */
+app.get('/api/admin/assessments',auth,allow('school_admin'),async(req,res)=>{
+ const year=String(req.query.academic_year||'').trim();
+ const type=String(req.query.assessment_type||'').trim();
+ if(year&&!/^\\d{4}-\\d{4}$/.test(year))return res.status(400).json({error:'invalid_academic_year'});
+ if(type&&!['monthly','midterm','final'].includes(type))return res.status(400).json({error:'invalid_assessment_type'});
+ const current=await q('SELECT academic_year FROM school_academic_year_settings WHERE school_id=$1',[req.user.school_id]);
+ const selectedYear=year||current.rows[0]?.academic_year||'2026-2027';
+ const rows=await q(`SELECT a.id,a.academic_year,a.assessment_type,a.period_label,a.term,a.title,a.grade,a.section,a.max_score,a.delivery_mode,a.status,a.created_at,b.title AS book_title,u.full_name AS teacher_name,
+ (SELECT count(*)::int FROM enrollments en JOIN users su ON su.id=en.student_id AND su.school_id=en.school_id AND su.role='student' AND su.is_active=true WHERE en.school_id=a.school_id AND en.academic_year=a.academic_year AND en.grade=a.grade AND en.section IS NOT DISTINCT FROM a.section) AS student_count,
+ (SELECT count(*)::int FROM assessment_results z WHERE z.assessment_id=a.id AND z.school_id=a.school_id AND z.academic_year=a.academic_year) AS result_count,
+ (SELECT count(*)::int FROM assessment_attempts t WHERE t.assessment_id=a.id AND t.school_id=a.school_id AND t.academic_year=a.academic_year) AS attempt_count
+ FROM assessments a JOIN books b ON b.id=a.book_id AND b.school_id=a.school_id JOIN users u ON u.id=a.teacher_id AND u.school_id=a.school_id
+ WHERE a.school_id=$1 AND a.academic_year=$2 AND ($3='' OR a.assessment_type=$3)
+ ORDER BY a.created_at DESC`,[req.user.school_id,selectedYear,type]);
+ res.json(rows.rows);
+});
+app.get('/api/admin/assessments/:id/report',auth,allow('school_admin'),async(req,res)=>{
+ const a=await q(`SELECT a.id,a.academic_year,a.assessment_type,a.title,a.grade,a.section,a.max_score,a.delivery_mode,a.status,b.title AS book_title,u.full_name AS teacher_name
+ FROM assessments a JOIN books b ON b.id=a.book_id AND b.school_id=a.school_id JOIN users u ON u.id=a.teacher_id AND u.school_id=a.school_id
+ WHERE a.id=$1 AND a.school_id=$2`,[req.params.id,req.user.school_id]);
+ if(!a.rowCount)return res.status(404).json({error:'assessment_not_found'});
+ const students=await q(`SELECT u.id AS student_id,u.full_name,en.grade,en.section,z.score,z.max_score,z.result_source,z.feedback,z.recorded_at
+ FROM enrollments en JOIN users u ON u.id=en.student_id AND u.school_id=en.school_id AND u.role='student'
+ LEFT JOIN assessment_results z ON z.assessment_id=$1 AND z.student_id=u.id AND z.school_id=en.school_id AND z.academic_year=en.academic_year
+ WHERE en.school_id=$2 AND en.academic_year=$3 AND en.grade=$4 AND en.section IS NOT DISTINCT FROM $5
+ ORDER BY u.full_name`,[req.params.id,req.user.school_id,a.rows[0].academic_year,a.rows[0].grade,a.rows[0].section]);
+ res.json({assessment:a.rows[0],students:students.rows});
+});
 async function init(){if(!process.env.DATABASE_URL||!process.env.JWT_SECRET)throw new Error('DATABASE_URL and JWT_SECRET are required');await q(schema);if(process.env.INITIAL_ADMIN_ID&&process.env.INITIAL_ADMIN_PIN){const x=await q('SELECT id FROM users WHERE login_id=$1',[process.env.INITIAL_ADMIN_ID]);if(!x.rowCount){const hash=await bcrypt.hash(process.env.INITIAL_ADMIN_PIN,12);await q("INSERT INTO users(full_name,login_id,password_hash,role,school_id,must_change_password) VALUES('مدير التطبيق',$1,$2,'super_admin',NULL,true)",[process.env.INITIAL_ADMIN_ID,hash]);}}}
 app.get('/health',async(_req,res)=>{try{await q('SELECT 1');res.json({ok:true,service:'unified-learning-platform'})}catch{res.status(503).json({ok:false})}});
 app.get('/api/openapi.json',(_req,res)=>res.json(openapi));
