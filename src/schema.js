@@ -303,4 +303,38 @@ BEGIN
  END IF;
 END $student_academic_history$;
 
+-- Retain lesson conversations and graded homework when parent content is removed.
+DO $learning_record_retention$
+BEGIN
+ IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname='lesson_conversations_lesson_id_fkey' AND conrelid='lesson_conversations'::regclass) THEN
+   ALTER TABLE lesson_conversations DROP CONSTRAINT lesson_conversations_lesson_id_fkey;
+ END IF;
+ IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='fk_lesson_conversations_lesson_history' AND conrelid='lesson_conversations'::regclass) THEN
+   ALTER TABLE lesson_conversations ADD CONSTRAINT fk_lesson_conversations_lesson_history
+    FOREIGN KEY(lesson_id) REFERENCES teacher_lesson_sessions(id) ON DELETE RESTRICT;
+ END IF;
+ IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname='lesson_homework_lesson_id_fkey' AND conrelid='lesson_homework'::regclass) THEN
+   ALTER TABLE lesson_homework DROP CONSTRAINT lesson_homework_lesson_id_fkey;
+ END IF;
+ IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='fk_lesson_homework_lesson_history' AND conrelid='lesson_homework'::regclass) THEN
+   ALTER TABLE lesson_homework ADD CONSTRAINT fk_lesson_homework_lesson_history
+    FOREIGN KEY(lesson_id) REFERENCES teacher_lesson_sessions(id) ON DELETE RESTRICT;
+ END IF;
+ IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname='homework_submissions_homework_id_fkey' AND conrelid='homework_submissions'::regclass) THEN
+   ALTER TABLE homework_submissions DROP CONSTRAINT homework_submissions_homework_id_fkey;
+ END IF;
+ IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='fk_homework_submissions_homework_history' AND conrelid='homework_submissions'::regclass) THEN
+   ALTER TABLE homework_submissions ADD CONSTRAINT fk_homework_submissions_homework_history
+    FOREIGN KEY(homework_id) REFERENCES lesson_homework(id) ON DELETE RESTRICT;
+ END IF;
+ IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname='homework_answers_question_id_fkey' AND conrelid='homework_answers'::regclass) THEN
+   ALTER TABLE homework_answers DROP CONSTRAINT homework_answers_question_id_fkey;
+ END IF;
+ IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='fk_homework_answers_question_history' AND conrelid='homework_answers'::regclass) THEN
+   ALTER TABLE homework_answers ADD CONSTRAINT fk_homework_answers_question_history
+    FOREIGN KEY(question_id) REFERENCES homework_questions(id) ON DELETE RESTRICT;
+ END IF;
+END $learning_record_retention$;
+
+
 `;
