@@ -63,6 +63,7 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     const studentC = await addUser(schoolB, 'Student C ' + randomUUID(), 'student', 'Grade 6', 'A');
 
     const schoolAdminA = await addUser(schoolA, 'School Admin A ' + randomUUID(), 'school_admin');
+    const schoolAdminB = await addUser(schoolB, 'School Admin B ' + randomUUID(), 'school_admin');
     const schoolAdminOther = await addUser(schoolA, 'School Admin Other ' + randomUUID(), 'school_admin');
 
     const resetTeacherPin = await request('/api/users/' + teacherA.id + '/reset-pin', schoolAdminA, 'POST');
@@ -108,7 +109,7 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     assert.deepEqual(savedStructure.data.stages.map(s => [s.name, s.grades.map(g => g.name)]), [
       ['Primary', ['Grade 7']], ['Middle', ['Grade 8', 'Grade 9']]
     ]);
-    const foreignStructure = await request('/api/admin/academic-structure', schoolAdminOther);
+    const foreignStructure = await request('/api/admin/academic-structure', schoolAdminB);
     assert.equal(foreignStructure.status, 200);
     assert.deepEqual(foreignStructure.data.stages, [], 'each school has an independent academic structure');
     const teacherStructure = await request('/api/admin/academic-structure', teacherA, 'PUT', { stages: [{ name: 'Not Allowed', grades: ['Grade 1'] }] });
