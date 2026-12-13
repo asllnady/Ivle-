@@ -122,7 +122,7 @@ app.get('/api/admin/assessments/:id/report',auth,allow('school_admin'),async(req
  FROM assessments a JOIN books b ON b.id=a.book_id AND b.school_id=a.school_id LEFT JOIN school_grade_levels g ON g.id=a.grade_level_id AND g.school_id=a.school_id LEFT JOIN school_academic_stages st ON st.id=g.stage_id AND st.school_id=g.school_id JOIN users u ON u.id=a.teacher_id AND u.school_id=a.school_id
  WHERE a.id=$1 AND a.school_id=$2`,[req.params.id,req.user.school_id]);
  if(!a.rowCount)return res.status(404).json({error:'assessment_not_found'});
- const students=await q(`SELECT u.id AS student_id,u.full_name,en.grade,en.section,z.score,z.max_score,z.result_source,z.feedback,z.recorded_at
+ const students=await q(`SELECT u.id AS student_id,u.full_name,en.stage_name,en.grade,en.section,z.score,z.max_score,z.result_source,z.feedback,z.recorded_at
  FROM enrollments en JOIN users u ON u.id=en.student_id AND u.school_id=en.school_id AND u.role='student'
  LEFT JOIN assessment_results z ON z.assessment_id=$1 AND z.student_id=u.id AND z.school_id=en.school_id AND z.academic_year=en.academic_year
  WHERE en.school_id=$2 AND en.academic_year=$3 AND en.grade=$4 AND ($6::uuid IS NULL OR en.grade_level_id=$6) AND en.section IS NOT DISTINCT FROM $5
