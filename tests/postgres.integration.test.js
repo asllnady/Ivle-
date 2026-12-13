@@ -301,26 +301,6 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     );
     assert.deepEqual(retainedConversationHistory.rows, studentConversationRowsBeforeDisable.rows,
       'conversation and messages remain after a blocked hard-delete attempt');
-    const retainedSubmission = await pool.query(
-      'SELECT hs.id, hs.score, hs.feedback, COUNT(ha.id)::int AS answer_count FROM homework_submissions hs LEFT JOIN homework_answers ha ON ha.submission_id=hs.id WHERE hs.homework_id=$1 AND hs.student_id=$2 GROUP BY hs.id',
-      [homeworkA.data.homework.id, studentA.id]
-    );
-    assert.equal(retainedSubmission.rowCount, 1, 'student hard-delete protection preserves the homework submission and grade');
-    assert.equal(retainedSubmission.rows[0].score, '100.00');
-    assert.equal(retainedSubmission.rows[0].answer_count, 1, 'student hard-delete protection preserves submitted answers');
-    const homeworkDeleteAttempt = await pool.query('DELETE FROM lesson_homework WHERE id=$1').catch(error => error);
-    assert.equal(homeworkDeleteAttempt.code, '23503', 'homework with a student submission cannot be deleted');
-    const answeredQuestionDeleteAttempt = await pool.query('DELETE FROM homework_questions WHERE id=$1', [detailA.data.questions[0].id]).catch(error => error);
-    assert.equal(answeredQuestionDeleteAttempt.code, '23503', 'a question with a submitted answer cannot be deleted');
-    const conversationLesson = (await pool.query('SELECT lesson_id FROM lesson_conversations WHERE id=$1', [sent.data.conversation_id])).rows[0];
-    const lessonDeleteAttempt = await pool.query('DELETE FROM teacher_lesson_sessions WHERE id=$1', [conversationLesson.lesson_id]).catch(error => error);
-    assert.equal(lessonDeleteAttempt.code, '23503', 'a lesson with conversation or homework history cannot be deleted');
-    const retainedAfterParentDeleteAttempts = await pool.query(
-      'SELECT hs.id, hs.score, COUNT(ha.id)::int AS answer_count FROM homework_submissions hs LEFT JOIN homework_answers ha ON ha.submission_id=hs.id WHERE hs.homework_id=$1 AND hs.student_id=$2 GROUP BY hs.id',
-      [homeworkA.data.homework.id, studentA.id]
-    );
-    assert.deepEqual(retainedAfterParentDeleteAttempts.rows, retainedSubmission.rows,
-      'blocked parent deletion attempts preserve submission, grade, and answer');
     assert.equal((await request('/api/student/lessons/' + lessonC + '/messages', studentA, 'POST', { message: 'Unauthorized' })).status, 404);
 
     const studentMessageRevokeClient = await pool.connect();
@@ -449,6 +429,26 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
       score: 100, feedback: 'Correct'
     });
     assert.equal(reviewed.status, 200);
+    const retainedSubmission = await pool.query(
+      'SELECT hs.id, hs.score, hs.feedback, COUNT(ha.id)::int AS answer_count FROM homework_submissions hs LEFT JOIN homework_answers ha ON ha.submission_id=hs.id WHERE hs.homework_id=$1 AND hs.student_id=$2 GROUP BY hs.id',
+      [homeworkA.data.homework.id, studentA.id]
+    );
+    assert.equal(retainedSubmission.rowCount, 1, 'student hard-delete protection preserves the homework submission and grade');
+    assert.equal(retainedSubmission.rows[0].score, '100.00');
+    assert.equal(retainedSubmission.rows[0].answer_count, 1, 'student hard-delete protection preserves submitted answers');
+    const homeworkDeleteAttempt = await pool.query('DELETE FROM lesson_homework WHERE id=$1', [homeworkA.data.homework.id]).catch(error => error);
+    assert.equal(homeworkDeleteAttempt.code, '23503', 'homework with a student submission cannot be deleted');
+    const answeredQuestionDeleteAttempt = await pool.query('DELETE FROM homework_questions WHERE id=$1', [detailA.data.questions[0].id]).catch(error => error);
+    assert.equal(answeredQuestionDeleteAttempt.code, '23503', 'a question with a submitted answer cannot be deleted');
+    const conversationLesson = (await pool.query('SELECT lesson_id FROM lesson_conversations WHERE id=$1', [sent.data.conversation_id])).rows[0];
+    const lessonDeleteAttempt = await pool.query('DELETE FROM teacher_lesson_sessions WHERE id=$1', [conversationLesson.lesson_id]).catch(error => error);
+    assert.equal(lessonDeleteAttempt.code, '23503', 'a lesson with conversation or homework history cannot be deleted');
+    const retainedAfterParentDeleteAttempts = await pool.query(
+      'SELECT hs.id, hs.score, COUNT(ha.id)::int AS answer_count FROM homework_submissions hs LEFT JOIN homework_answers ha ON ha.submission_id=hs.id WHERE hs.homework_id=$1 AND hs.student_id=$2 GROUP BY hs.id',
+      [homeworkA.data.homework.id, studentA.id]
+    );
+    assert.deepEqual(retainedAfterParentDeleteAttempts.rows, retainedSubmission.rows,
+      'blocked parent deletion attempts preserve submission, grade, and answer');
     const overwrite = await request('/api/student/homework/' + homeworkA.data.homework.id + '/submit', studentA, 'POST', {
       answers: [{ question_id: detailA.data.questions[0].id, answer_text: 'Changed answer' }]
     });
