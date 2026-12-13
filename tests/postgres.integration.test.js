@@ -128,6 +128,54 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
       ['Preparatory', ['الأول', 'الثاني', 'الثالث']],
       ['Secondary', ['الأول', 'الثاني', 'الثالث']]
     ]);
+    const basicFirst = savedStructure.data.stages.find(s => s.name === 'Basic').grades[0];
+    const preparatoryFirst = savedStructure.data.stages.find(s => s.name === 'Preparatory').grades[0];
+    const secondaryFirst = savedStructure.data.stages.find(s => s.name === 'Secondary').grades[0];
+    const stageBook = async (subject, level, title) => (await pool.query(
+      'INSERT INTO books(school_id,title,subject,grade,grade_level_id,created_by) VALUES($1,$2,$3,$4,$5,$6) RETURNING id',
+      [schoolA, title + ' ' + randomUUID(), subject, level.name, level.id, schoolAdminA.id]
+    )).rows[0].id;
+    const basicMathBook = await stageBook('Stage Scoped Mathematics', basicFirst, 'Basic Math');
+    const prepMathBook = await stageBook('Stage Scoped Mathematics', preparatoryFirst, 'Preparatory Math');
+    const secondaryMathBook = await stageBook('Stage Scoped Mathematics', secondaryFirst, 'Secondary Math');
+    const basicScienceBook = await stageBook('Stage Scoped Science', basicFirst, 'Basic Science');
+    const batchAssignment = await request('/api/teacher/assignments', schoolAdminA, 'POST', {
+      teacher_id: teacherA.id,
+      assignments: [
+        { subject: 'Stage Scoped Mathematics', grades: [
+          { grade: basicFirst.name, grade_level_id: basicFirst.id, book_id: basicMathBook, section: 'A' },
+          { grade: preparatoryFirst.name, grade_level_id: preparatoryFirst.id, book_id: prepMathBook, section: 'A' },
+          { grade: secondaryFirst.name, grade_level_id: secondaryFirst.id, book_id: secondaryMathBook, section: 'A' }
+        ] },
+        { subject: 'Stage Scoped Science', grades: [
+          { grade: basicFirst.name, grade_level_id: basicFirst.id, book_id: basicScienceBook, section: 'A' }
+        ] }
+      ]
+    });
+    assert.equal(batchAssignment.status, 201, 'one request assigns multiple subjects and multiple stages to one teacher');
+    assert.equal(batchAssignment.data.assignments.length, 2);
+    const stageAssignments = await request('/api/admin/assignments', schoolAdminA);
+    const mathStageRows = stageAssignments.data.filter(x => x.teacher_id === teacherA.id && x.subject === 'Stage Scoped Mathematics' && x.grade_link_id);
+    assert.deepEqual(mathStageRows.map(x => x.stage_name).sort(), ['Basic', 'Preparatory', 'Secondary'],
+      'identically named grades remain separate across all configured stages');
+    assert.equal(new Set(mathStageRows.map(x => x.grade_level_id)).size, 3);
+    const duplicateStageAssignment = await request('/api/teacher/assignments', schoolAdminA, 'POST', {
+      teacher_id: teacherA.id,
+      assignments: [{ subject: 'Stage Scoped Mathematics', grades: [
+        { grade: basicFirst.name, grade_level_id: basicFirst.id, book_id: basicMathBook, section: 'A' },
+        { grade: basicFirst.name, grade_level_id: basicFirst.id, book_id: basicMathBook, section: 'A' }
+      ] }]
+    });
+    assert.equal(duplicateStageAssignment.status, 400, 'duplicate stage/grade/book/section entries in one batch are rejected');
+    const secondTeacher = await addUser(schoolA, 'Second Stage Teacher ' + randomUUID(), 'teacher');
+    const sameSubjectOtherTeacher = await request('/api/teacher/assignments', schoolAdminA, 'POST', {
+      teacher_id: secondTeacher.id,
+      assignments: [{ subject: 'Stage Scoped Mathematics', grades: [
+        { grade: basicFirst.name, grade_level_id: basicFirst.id, book_id: basicMathBook, section: 'A' }
+      ] }]
+    });
+    assert.equal(sameSubjectOtherTeacher.status, 201, 'the same subject and class may be assigned to another teacher');
+
     const duplicateWithinStage = await request('/api/admin/academic-structure', schoolAdminA, 'PUT', { stages: [
       { name: 'Basic', grades: ['الأول', 'الأول'] }
     ] });
