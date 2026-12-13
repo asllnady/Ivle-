@@ -521,6 +521,9 @@ CREATE TABLE IF NOT EXISTS assessment_results (
  max_score numeric(8,2) NOT NULL CHECK(max_score > 0 AND score <= max_score),
  feedback text NOT NULL DEFAULT '',
  recorded_by uuid NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+ teacher_approved boolean NOT NULL DEFAULT false,
+ teacher_approved_by uuid REFERENCES users(id) ON DELETE SET NULL,
+ teacher_approved_at timestamptz,
  recorded_at timestamptz NOT NULL DEFAULT now(),
  updated_at timestamptz NOT NULL DEFAULT now(),
  UNIQUE(assessment_id,student_id),
@@ -530,6 +533,18 @@ CREATE INDEX IF NOT EXISTS idx_assessment_results_student_year
  ON assessment_results(school_id,student_id,academic_year,recorded_at DESC);
 CREATE INDEX IF NOT EXISTS idx_assessment_results_assessment
  ON assessment_results(assessment_id,school_id,academic_year);
+-- Existing auto-graded results remain pending until a teacher reviews them.
+ALTER TABLE assessment_results ADD COLUMN IF NOT EXISTS teacher_approved boolean NOT NULL DEFAULT false;
+ALTER TABLE assessment_results ADD COLUMN IF NOT EXISTS teacher_approved_by uuid REFERENCES users(id) ON DELETE SET NULL;
+ALTER TABLE assessment_results ADD COLUMN IF NOT EXISTS teacher_approved_at timestamptz;
+DO $assessment_result_approval_check$
+BEGIN
+ IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='assessment_result_teacher_approval_check' AND conrelid='assessment_results'::regclass) THEN
+  ALTER TABLE assessment_results ADD CONSTRAINT assessment_result_teacher_approval_check
+   CHECK((teacher_approved=false) OR (teacher_approved_by IS NOT NULL AND teacher_approved_at IS NOT NULL));
+ END IF;
+END
+$assessment_result_approval_check$;
 
 -- Per-assessment administrative release for midterm/final result emails.
 -- No student email address is stored in this table or elsewhere.

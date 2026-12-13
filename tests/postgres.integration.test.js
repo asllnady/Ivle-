@@ -374,6 +374,9 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
       'email release approval requires a boolean');
     assert.equal((await request('/api/student/assessments/' + historicalReportAssessment + '/email-result', studentA, 'POST', {email:'not-an-email'})).status, 400,
       'student email address is validated before delivery');
+    const pendingEmail = await request('/api/student/assessments/' + historicalReportAssessment + '/email-result', studentA, 'POST', {email:'student@example.com'});
+    assert.equal(pendingEmail.status, 404, 'admin release alone cannot send a result before teacher approval');
+    await pool.query("UPDATE assessment_results SET teacher_approved=true,teacher_approved_by=$1,teacher_approved_at=now() WHERE assessment_id=$2 AND student_id=$3", [teacherA.id, historicalReportAssessment, studentA.id]);
     const studentEmailLogs = await pool.query(
       'SELECT status,provider_message_id FROM assessment_email_delivery_logs WHERE assessment_id=$1 AND student_id=$2',
       [historicalReportAssessment, studentA.id]
@@ -443,17 +446,24 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
       results: [{ student_id: studentA.id, score: 18 }]
     });
     assert.equal(deniedPaperByStudent.status, 403, 'students cannot enter paper results');
+    assert.equal((await request('/api/teacher/assessments/' + reportAssessment + '/results/' + studentA.id + '/approve', unrelatedTeacherA, 'POST')).status, 404,
+      'another teacher cannot approve this result');
+    assert.equal((await request('/api/teacher/assessments/' + reportAssessment + '/results/' + studentA.id + '/approve', studentA, 'POST')).status, 403,
+      'students cannot approve their own results');
+    const approvedPaper = await request('/api/teacher/assessments/' + reportAssessment + '/results/' + studentA.id + '/approve', teacherA, 'POST');
+    assert.equal(approvedPaper.status, 200, 'the assessment owner can explicitly approve a result');
+    assert.equal(approvedPaper.data.teacher_approved, true);
     const savedPaperUpdate = await request('/api/teacher/assessments/' + reportAssessment + '/paper-results', teacherA, 'POST', {
       results: [{ student_id: studentA.id, score: 19, feedback: 'Verified paper score update' }]
     });
     assert.equal(savedPaperUpdate.status, 200, 'the assessment owner can record paper results for an enrolled student');
     assert.equal(savedPaperUpdate.data.saved[0].score, '19.00');
     const paperResultAfterUpdate = await pool.query(
-      'SELECT score,recorded_by,feedback FROM assessment_results WHERE assessment_id=$1 AND student_id=$2',
+      'SELECT score,recorded_by,feedback,teacher_approved,teacher_approved_by FROM assessment_results WHERE assessment_id=$1 AND student_id=$2',
       [reportAssessment, studentA.id]
     );
     assert.deepEqual([paperResultAfterUpdate.rows[0].score, paperResultAfterUpdate.rows[0].recorded_by, paperResultAfterUpdate.rows[0].feedback],
-      ['19.00', teacherA.id, 'Verified paper score update'],
+      ['19.00', teacherA.id, 'Verified paper score update', true, teacherA.id],
       'paper result updates are attributed to the authorized teacher');
 
     const essayAssessment = (await pool.query(
@@ -484,11 +494,11 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     assert.equal(gradedEssay.status, 200, 'the owning teacher can grade a submitted essay attempt');
     assert.equal(gradedEssay.data.score, '8.00');
     const essayResult = await pool.query(
-      'SELECT score,result_source,recorded_by FROM assessment_results WHERE assessment_id=$1 AND student_id=$2',
+      'SELECT score,result_source,recorded_by,teacher_approved,teacher_approved_by FROM assessment_results WHERE assessment_id=$1 AND student_id=$2',
       [essayAssessment, studentA.id]
     );
     assert.deepEqual([essayResult.rows[0].score,essayResult.rows[0].result_source,essayResult.rows[0].recorded_by],
-      ['8.00','online',teacherA.id], 'graded online result is preserved in the assessment results ledger');
+      ['8.00','online',teacherA.id,true,teacherA.id], 'graded online result is preserved and approved by the teacher in the assessment results ledger');
 
     // Online assessment security: hide question content before opening, keep
     // answer keys private, bind attempts to their owner, and enforce duration
