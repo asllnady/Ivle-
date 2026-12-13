@@ -121,6 +121,10 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     const promotedUser = await pool.query('SELECT grade,section FROM users WHERE id=$1', [newStudent.data.id]);
     assert.equal(promotedUser.rows[0].grade, 'Grade 8');
     assert.equal(promotedUser.rows[0].section, 'D');
+    const promotedMe = await request('/api/me', newStudent.data);
+    assert.equal(promotedMe.status, 200);
+    assert.equal(promotedMe.data.grade, 'Grade 8', 'existing student sessions receive the newly approved grade');
+    assert.equal(promotedMe.data.section, 'D', 'existing student sessions receive the newly approved section');
     const duplicatePromotion = await request('/api/admin/students/promote', schoolAdminA, 'POST', {
       from_academic_year: '2026-2027', to_academic_year: '2027-2028',
       decisions: [{ student_id: newStudent.data.id, grade: 'Grade 8', section: 'D' }]
