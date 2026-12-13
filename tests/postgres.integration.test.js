@@ -255,6 +255,16 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     assert.equal(overwrite.status, 409, 'a reviewed submission must not be overwritten');
 
     await pool.query("UPDATE teacher_assignment_grades SET status='inactive' WHERE assignment_id=$1 AND book_id=$2 AND grade='Grade 6' AND section='A'", [assignmentA, bookA]);
+    const teacherConversationsAfterRevocation = await request('/api/teacher/conversations', teacherA);
+    assert.equal(teacherConversationsAfterRevocation.status, 200);
+    assert.equal(teacherConversationsAfterRevocation.data.some(x => x.conversation_id === sent.data.conversation_id), false,
+      'teacher conversation list must hide conversations after the exact grade/section assignment is revoked');
+    assert.equal((await request('/api/teacher/conversations/' + sent.data.conversation_id + '/messages', teacherA)).status, 404,
+      'teacher cannot read conversation messages after assignment revocation');
+    assert.equal((await request('/api/teacher/conversations/' + sent.data.conversation_id + '/messages', teacherA, 'POST', {
+      message: 'Must be blocked after revocation'
+    })).status, 404, 'teacher cannot send conversation messages after assignment revocation');
+
     const teacherHomeworkAfterRevocation = await request('/api/teacher/homework', teacherA);
     assert.equal(teacherHomeworkAfterRevocation.status, 200);
     assert.equal(teacherHomeworkAfterRevocation.data.some(x => x.id === homeworkA.data.homework.id), false,
