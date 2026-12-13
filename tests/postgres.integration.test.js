@@ -268,6 +268,11 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
       title: 'Must not be created after revocation', status: 'published',
       questions: [{ question_text: 'Unauthorized homework' }]
     })).status, 404, 'teacher cannot create homework after assignment revocation');
+    const adminAssignmentsWhileInactive = await request('/api/admin/assignments', schoolAdminA);
+    assert.equal(adminAssignmentsWhileInactive.status, 200);
+    assert.equal(adminAssignmentsWhileInactive.data.find(x => x.grade_link_id && x.assignment_id === undefined && x.grade_link_id === 'never-match')?.grade_status, undefined);
+    const inactiveGradeRow = adminAssignmentsWhileInactive.data.find(x => x.grade_link_id && x.grade_status === 'inactive' && x.teacher_id === teacherA.id);
+    assert.ok(inactiveGradeRow, 'school admin can still see the inactive assignment to restore it');
     const gradeA = (await pool.query(
       "SELECT id FROM teacher_assignment_grades WHERE assignment_id=$1 AND book_id=$2 AND grade='Grade 6' AND section='A'",
       [assignmentA, bookA]
