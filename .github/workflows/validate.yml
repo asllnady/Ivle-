@@ -31,6 +31,7 @@ jobs:
       BREVO_API_KEY: integration-test-key
       BREVO_SENDER_EMAIL: no-reply@example.test
       BREVO_API_URL: http://127.0.0.1:8025/v3/smtp/email
+      NODE_ENV: test
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
