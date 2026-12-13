@@ -142,6 +142,21 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
       [bookB, 1, 'Book B Unit']
     )).rows[0].id;
 
+    const protectedBookDelete = await request('/api/books/' + bookA, schoolAdminA, 'DELETE');
+    assert.equal(protectedBookDelete.status, 409, 'a book with units and linked teaching data cannot be deleted');
+    assert.equal((await pool.query('SELECT id FROM books WHERE id=$1 AND school_id=$2', [bookA, schoolA])).rowCount, 1,
+      'blocked book deletion preserves the book');
+    assert.equal((await pool.query('SELECT id FROM units WHERE id=$1 AND book_id=$2', [unitA, bookA])).rowCount, 1,
+      'blocked book deletion preserves its unit');
+
+    const emptyBook = (await pool.query(
+      'INSERT INTO books(school_id,title,subject,grade,created_by) VALUES($1,$2,$3,$4,$5) RETURNING id',
+      [schoolA, 'Empty removable book ' + randomUUID(), 'Science', 'Grade 6', schoolAdminA.id]
+    )).rows[0].id;
+    const emptyBookDelete = await request('/api/books/' + emptyBook, schoolAdminA, 'DELETE');
+    assert.equal(emptyBookDelete.status, 200, 'an empty unlinked book can still be deleted');
+    assert.equal((await pool.query('SELECT id FROM books WHERE id=$1', [emptyBook])).rowCount, 0);
+
     const assignmentA = (await pool.query(
       'INSERT INTO teacher_assignments(school_id,teacher_id,subject) VALUES($1,$2,$3) RETURNING id',
       [schoolA, teacherA.id, 'Mathematics']
