@@ -444,7 +444,7 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     const lessonDeleteAttempt = await pool.query('DELETE FROM teacher_lesson_sessions WHERE id=$1', [conversationLesson.lesson_id]).catch(error => error);
     assert.equal(lessonDeleteAttempt.code, '23503', 'a lesson with conversation or homework history cannot be deleted');
     const retainedAfterParentDeleteAttempts = await pool.query(
-      'SELECT hs.id, hs.score, COUNT(ha.id)::int AS answer_count FROM homework_submissions hs LEFT JOIN homework_answers ha ON ha.submission_id=hs.id WHERE hs.homework_id=$1 AND hs.student_id=$2 GROUP BY hs.id',
+      'SELECT hs.id, hs.score, hs.feedback, COUNT(ha.id)::int AS answer_count FROM homework_submissions hs LEFT JOIN homework_answers ha ON ha.submission_id=hs.id WHERE hs.homework_id=$1 AND hs.student_id=$2 GROUP BY hs.id',
       [homeworkA.data.homework.id, studentA.id]
     );
     assert.deepEqual(retainedAfterParentDeleteAttempts.rows, retainedSubmission.rows,
