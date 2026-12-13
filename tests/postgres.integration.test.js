@@ -265,6 +265,24 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
       message: 'Must be blocked after revocation'
     })).status, 404, 'teacher cannot send conversation messages after assignment revocation');
 
+
+    assert.equal((await request('/api/teacher/lessons', teacherA)).data.some(x => x.id === lessonA), false,
+      'teacher lesson list hides lessons after exact assignment revocation');
+    assert.equal((await request('/api/teacher/lessons/' + lessonA, teacherA)).status, 404,
+      'teacher cannot read lesson details after assignment revocation');
+    assert.equal((await request('/api/teacher/lessons/' + lessonA, teacherA, 'PUT', {
+      title: 'Blocked', lesson_title: 'Blocked', status: 'published', content: 'Blocked'
+    })).status, 404, 'teacher cannot edit lesson after assignment revocation');
+    assert.equal((await request('/api/teacher/lessons/' + lessonA + '/notes', teacherA, 'POST', {
+      content: 'Blocked note'
+    })).status, 404, 'teacher cannot add notes after assignment revocation');
+    assert.equal((await request('/api/teacher/lessons/' + lessonA + '/notes/' + randomUUID(), teacherA, 'DELETE')).status, 404,
+      'teacher cannot delete lesson notes after assignment revocation');
+    assert.equal((await request('/api/teacher/lessons/' + lessonA + '/schedule', teacherA, 'POST', {
+      scheduled_at: new Date(Date.now() + 48 * 60 * 60 * 1000).toISOString()
+    })).status, 404, 'teacher cannot schedule lesson after assignment revocation');
+    assert.equal((await request('/api/teacher/schedule', teacherA)).data.some(x => x.lesson_id === lessonA), false,
+      'teacher schedule hides lessons after assignment revocation');
     const teacherHomeworkAfterRevocation = await request('/api/teacher/homework', teacherA);
     assert.equal(teacherHomeworkAfterRevocation.status, 200);
     assert.equal(teacherHomeworkAfterRevocation.data.some(x => x.id === homeworkA.data.homework.id), false,
