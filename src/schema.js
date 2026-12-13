@@ -1,7 +1,6 @@
 export const schema = `
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 CREATE TABLE IF NOT EXISTS schools (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), name text NOT NULL, status text NOT NULL DEFAULT 'active' CHECK(status IN ('active','suspended')), created_at timestamptz NOT NULL DEFAULT now());
-CREATE TABLE IF NOT EXISTS school_academic_year_settings (school_id uuid PRIMARY KEY REFERENCES schools(id) ON DELETE CASCADE, academic_year text NOT NULL, updated_by uuid REFERENCES users(id) ON DELETE SET NULL, updated_at timestamptz NOT NULL DEFAULT now());
 
 -- Schools are suspended rather than hard-deleted so all tenant records remain auditable.
 CREATE OR REPLACE FUNCTION prevent_school_hard_delete()
@@ -18,6 +17,7 @@ CREATE TRIGGER trg_prevent_school_hard_delete
 
 CREATE TABLE IF NOT EXISTS users (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), school_id uuid REFERENCES schools(id) ON DELETE CASCADE, full_name text NOT NULL, login_id text NOT NULL UNIQUE, password_hash text NOT NULL, role text NOT NULL CHECK(role IN ('super_admin','school_admin','teacher','student')), must_change_password boolean NOT NULL DEFAULT true, is_active boolean NOT NULL DEFAULT true, grade text, section text, created_at timestamptz NOT NULL DEFAULT now(), CHECK ((role='super_admin' AND school_id IS NULL) OR (role<>'super_admin' AND school_id IS NOT NULL)));
 CREATE INDEX IF NOT EXISTS idx_users_school_role ON users(school_id, role);
+CREATE TABLE IF NOT EXISTS school_academic_year_settings (school_id uuid PRIMARY KEY REFERENCES schools(id) ON DELETE CASCADE, academic_year text NOT NULL, updated_by uuid REFERENCES users(id) ON DELETE SET NULL, updated_at timestamptz NOT NULL DEFAULT now());
 CREATE TABLE IF NOT EXISTS enrollments (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), school_id uuid NOT NULL REFERENCES schools(id) ON DELETE CASCADE, student_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE, grade text NOT NULL, section text, academic_year text NOT NULL, status text NOT NULL DEFAULT 'active', stage_name text, UNIQUE(school_id,student_id,academic_year));
 ALTER TABLE enrollments ADD COLUMN IF NOT EXISTS stage_name text;
 CREATE INDEX IF NOT EXISTS idx_enrollments_school_grade ON enrollments(school_id,grade,section);
