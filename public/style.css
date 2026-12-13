@@ -14,3 +14,9 @@
 .lesson-content li{margin:.25rem 1.25rem;list-style:disc}
 .lesson-content .lesson-image{display:block;max-width:100%;height:auto;max-height:520px;object-fit:contain;border-radius:10px;margin:.75rem auto}
 .lesson-spacer{height:.55rem}
+
+/* School academic-year settings: comfortable controls on narrow phone screens */
+.academic-year-grid{align-items:end}
+.academic-year-grid button{min-height:48px}
+#schoolYearHelp{display:block;text-align:right;line-height:1.8;margin-top:-6px}
+@media(max-width:600px){.academic-year-grid{grid-template-columns:minmax(0,1fr)}.academic-year-grid button{width:100%;min-height:48px}}
