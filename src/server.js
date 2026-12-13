@@ -84,7 +84,7 @@ app.get('/api/teacher/assessments',auth,allow('teacher'),async(req,res)=>{
 app.post('/api/teacher/assessments',auth,allow('teacher'),async(req,res)=>{
  const b=req.body||{}, questions=b.questions;
  const allowedTypes=['multiple_choice','true_false','short_answer','essay'];
- if(!b.assignment_id||!b.book_id||!b.grade||!['monthly','midterm','final'].includes(b.assessment_type)||typeof b.title!=='string'||!b.title.trim()||b.title.length>240||!['online','paper','both'].includes(b.delivery_mode||'online')||!Array.isArray(questions)||questions.length>100)return res.status(400).json({error:'invalid_assessment_payload'});
+ if(!b.assignment_id||!b.book_id||!b.grade||!['monthly','midterm','final'].includes(b.assessment_type)||typeof b.title!=='string'||!b.title.trim()||b.title.length>240||!['online','paper','both'].includes(b.delivery_mode||'online')||!Array.isArray(questions)||questions.length>100||((b.delivery_mode||'online')!=='paper'&&questions.length<1))return res.status(400).json({error:'invalid_assessment_payload'});
  const maxScore=Number(b.max_score??100), duration=b.duration_minutes==null?null:Number(b.duration_minutes), attempts=Number(b.max_attempts??1);
  if(!Number.isFinite(maxScore)||maxScore<=0||maxScore>100000||!Number.isInteger(attempts)||attempts<1||attempts>10||(duration!==null&&(!Number.isInteger(duration)||duration<1||duration>600)))return res.status(400).json({error:'invalid_assessment_settings'});
  if(b.starts_at&&!Number.isFinite(Date.parse(b.starts_at))||b.ends_at&&!Number.isFinite(Date.parse(b.ends_at))||b.starts_at&&b.ends_at&&Date.parse(b.ends_at)<=Date.parse(b.starts_at))return res.status(400).json({error:'invalid_assessment_dates'});
@@ -109,7 +109,7 @@ app.get('/api/teacher/assessments/:id/results',auth,allow('teacher'),async(req,r
 });
 app.post('/api/teacher/assessments/:id/paper-results',auth,allow('teacher'),async(req,res)=>{
  const entries=req.body?.results;
- if(!Array.isArray(entries)||!entries.length||entries.length>500||entries.some(x=>!x||typeof x.student_id!=='string'||!Number.isFinite(Number(x.score))||typeof (x.feedback||'')!=='string'||String(x.feedback||'').length>5000))return res.status(400).json({error:'invalid_paper_results'});
+ if(!Array.isArray(entries)||!entries.length||entries.length>500||new Set(entries.map(x=>x?.student_id)).size!==entries.length||entries.some(x=>!x||typeof x.student_id!=='string'||!Number.isFinite(Number(x.score))||typeof (x.feedback||'')!=='string'||String(x.feedback||'').length>5000))return res.status(400).json({error:'invalid_paper_results'});
  const client=await pool.connect();
  try{
   await client.query('BEGIN');
