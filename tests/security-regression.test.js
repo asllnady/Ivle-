@@ -112,11 +112,38 @@ test('a reviewed homework submission cannot be overwritten by another student su
   assert.ok(line.includes("homework_already_reviewed"));
 });
 
-test('teacher homework review is limited to the owning school and teacher', () => {
+test('teacher homework review is limited to the owning school, teacher, and active student enrollment', () => {
   const line = route('post', '/api/teacher/homework/submissions/:id/review');
   assert.match(line, /auth,allow\('teacher'\)/);
-  assert.ok(line.includes('h.school_id=$5'));
-  assert.ok(line.includes('h.teacher_id=$3'));
+  for (const condition of [
+    'hs.homework_id=h.id',
+    'hs.school_id=h.school_id',
+    'h.school_id=$5',
+    'h.teacher_id=$3',
+    "student.role='student'",
+    'student.is_active=true',
+    'en.school_id=h.school_id',
+    'en.grade=s.grade',
+    'en.section IS NOT DISTINCT FROM s.section',
+    "en.status='active'"
+  ]) assert.ok(line.includes(condition), `grade review student scope missing: ${condition}`);
+});
+
+test('teacher submission reads enforce active assignment and exact active student enrollment in the data query', () => {
+  const line = route('get', '/api/teacher/homework/:id/submissions');
+  for (const condition of [
+    'hs.school_id=h.school_id',
+    "u.role='student'",
+    'u.is_active=true',
+    'en.school_id=hs.school_id',
+    'en.student_id=hs.student_id',
+    'en.grade=s.grade',
+    'en.section IS NOT DISTINCT FROM s.section',
+    "en.status='active'",
+    "ta.status='active'",
+    "ag.status='active'",
+    'ag.book_id=s.book_id'
+  ]) assert.ok(line.includes(condition), `submission read scope missing: ${condition}`);
 });
 
 
