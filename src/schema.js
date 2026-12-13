@@ -616,10 +616,6 @@ BEGIN
  END IF;
 END $assessment_scope_constraints$;
 
-
-
-`;
-
 -- Add stable grade-level identity to every academic scope. Legacy rows are
 -- backfilled only when the stage/grade match is unambiguous; ambiguous history
 -- remains intact with a NULL grade_level_id for explicit administrative review.
@@ -722,3 +718,4 @@ CREATE TRIGGER trg_validate_assignment_grade_level_scope
  BEFORE INSERT OR UPDATE OF assignment_id,grade_level_id,book_id,grade
  ON teacher_assignment_grades FOR EACH ROW
  EXECUTE FUNCTION validate_assignment_grade_level_scope();
+`;
