@@ -63,6 +63,23 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     const studentC = await addUser(schoolB, 'Student C ' + randomUUID(), 'student', 'Grade 6', 'A');
 
     const schoolAdminA = await addUser(schoolA, 'School Admin A ' + randomUUID(), 'school_admin');
+    const schoolAdminOther = await addUser(schoolA, 'School Admin Other ' + randomUUID(), 'school_admin');
+
+    const resetTeacherPin = await request('/api/users/' + teacherA.id + '/reset-pin', schoolAdminA, 'POST');
+    assert.equal(resetTeacherPin.status, 200, 'school admin can reset a teacher PIN');
+    assert.ok(resetTeacherPin.data.temporary_pin);
+    const resetStudentPin = await request('/api/users/' + studentA.id + '/reset-pin', schoolAdminA, 'POST');
+    assert.equal(resetStudentPin.status, 200, 'school admin can reset a student PIN');
+    assert.ok(resetStudentPin.data.temporary_pin);
+
+    const otherAdminBefore = await pool.query('SELECT password_hash FROM users WHERE id=$1', [schoolAdminOther.id]);
+    const resetOtherAdminPin = await request('/api/users/' + schoolAdminOther.id + '/reset-pin', schoolAdminA, 'POST');
+    assert.equal(resetOtherAdminPin.status, 404, 'school admin cannot reset another school admin PIN');
+    const otherAdminAfter = await pool.query('SELECT password_hash FROM users WHERE id=$1', [schoolAdminOther.id]);
+    assert.equal(otherAdminAfter.rows[0].password_hash, otherAdminBefore.rows[0].password_hash, 'denied reset leaves the other admin credentials unchanged');
+
+    const resetForeignTeacherPin = await request('/api/users/' + teacherB.id + '/reset-pin', schoolAdminA, 'POST');
+    assert.equal(resetForeignTeacherPin.status, 404, 'school admin cannot reset a user PIN in another school');
     const newStudentLogin = 'new-student-' + randomUUID();
     const newStudent = await request('/api/users', schoolAdminA, 'POST', {
       full_name: 'Atomic Student', login_id: newStudentLogin, role: 'student',
