@@ -388,84 +388,7 @@ CREATE TABLE IF NOT EXISTS school_grade_levels (
 ALTER TABLE school_grade_levels DROP CONSTRAINT IF EXISTS school_grade_levels_school_id_name_key;
 CREATE UNIQUE INDEX IF NOT EXISTS uq_school_grade_levels_stage_name ON school_grade_levels(stage_id,name);
 CREATE INDEX IF NOT EXISTS idx_school_grade_levels_order ON school_grade_levels(school_id,is_active,stage_id,position);
--- Add stable grade-level identity to every academic scope. Legacy rows are
--- backfilled only when the stage/grade match is unambiguous; ambiguous history
--- remains intact with a NULL grade_level_id for explicit administrative review.
-CREATE UNIQUE INDEX IF NOT EXISTS uq_school_grade_levels_id_school ON school_grade_levels(id,school_id);
-ALTER TABLE books ADD COLUMN IF NOT EXISTS grade_level_id uuid;
-ALTER TABLE enrollments ADD COLUMN IF NOT EXISTS grade_level_id uuid;
-ALTER TABLE teacher_assignment_grades ADD COLUMN IF NOT EXISTS grade_level_id uuid;
-ALTER TABLE teacher_lesson_sessions ADD COLUMN IF NOT EXISTS grade_level_id uuid;
-ALTER TABLE assessments ADD COLUMN IF NOT EXISTS grade_level_id uuid;
-DO $grade_level_fk$
-BEGIN
- IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='fk_books_grade_level_school' AND conrelid='books'::regclass) THEN
-  ALTER TABLE books ADD CONSTRAINT fk_books_grade_level_school FOREIGN KEY(grade_level_id,school_id) REFERENCES school_grade_levels(id,school_id) ON DELETE RESTRICT NOT VALID;
- END IF;
- IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='fk_enrollments_grade_level_school' AND conrelid='enrollments'::regclass) THEN
-  ALTER TABLE enrollments ADD CONSTRAINT fk_enrollments_grade_level_school FOREIGN KEY(grade_level_id,school_id) REFERENCES school_grade_levels(id,school_id) ON DELETE RESTRICT NOT VALID;
- END IF;
- IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='fk_assignment_grades_grade_level_school' AND conrelid='teacher_assignment_grades'::regclass) THEN
-  ALTER TABLE teacher_assignment_grades ADD CONSTRAINT fk_assignment_grades_grade_level_school FOREIGN KEY(grade_level_id) REFERENCES school_grade_levels(id) ON DELETE RESTRICT NOT VALID;
- END IF;
- IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='fk_lesson_sessions_grade_level_school' AND conrelid='teacher_lesson_sessions'::regclass) THEN
-  ALTER TABLE teacher_lesson_sessions ADD CONSTRAINT fk_lesson_sessions_grade_level_school FOREIGN KEY(grade_level_id,school_id) REFERENCES school_grade_levels(id,school_id) ON DELETE RESTRICT NOT VALID;
- END IF;
- IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='fk_assessments_grade_level_school' AND conrelid='assessments'::regclass) THEN
-  ALTER TABLE assessments ADD CONSTRAINT fk_assessments_grade_level_school FOREIGN KEY(grade_level_id,school_id) REFERENCES school_grade_levels(id,school_id) ON DELETE RESTRICT NOT VALID;
- END IF;
-END $grade_level_fk$;
--- Resolve enrollment history using its stored stage snapshot, never grade name alone.
-UPDATE enrollments e SET grade_level_id=g.id
-FROM school_academic_stages s JOIN school_grade_levels g ON g.stage_id=s.id AND g.school_id=s.school_id
-WHERE e.grade_level_id IS NULL AND s.school_id=e.school_id
- AND lower(trim(s.name))=lower(trim(e.stage_name))
- AND lower(trim(g.name))=lower(trim(e.grade));
--- Resolve books only when a grade label identifies exactly one grade level in the school.
-WITH unique_book_grades AS (
- SELECT school_id,lower(trim(name)) AS grade_key,min(id::text)::uuid AS grade_level_id
- FROM school_grade_levels GROUP BY school_id,lower(trim(name)) HAVING count(*)=1
-)
-UPDATE books b SET grade_level_id=u.grade_level_id
-FROM unique_book_grades u
-WHERE b.grade_level_id IS NULL AND b.school_id=u.school_id AND lower(trim(b.grade))=u.grade_key;
--- Assignment rows inherit the book's resolved grade identity, otherwise only an
--- unambiguous school-wide grade label is eligible for automatic backfill.
-UPDATE teacher_assignment_grades ag SET grade_level_id=b.grade_level_id
-FROM books b WHERE ag.grade_level_id IS NULL AND b.id=ag.book_id AND b.grade_level_id IS NOT NULL;
-WITH unique_assignment_grades AS (
- SELECT ta.school_id,lower(trim(ag.grade)) AS grade_key,min(g.id::text)::uuid AS grade_level_id
- FROM teacher_assignment_grades ag JOIN teacher_assignments ta ON ta.id=ag.assignment_id
- JOIN school_grade_levels g ON g.school_id=ta.school_id AND lower(trim(g.name))=lower(trim(ag.grade))
- WHERE ag.grade_level_id IS NULL GROUP BY ta.school_id,lower(trim(ag.grade)) HAVING count(DISTINCT g.id)=1
-)
-UPDATE teacher_assignment_grades ag SET grade_level_id=u.grade_level_id
-FROM teacher_assignments ta, unique_assignment_grades u
-WHERE ta.id=ag.assignment_id AND u.school_id=ta.school_id
- AND u.grade_key=lower(trim(ag.grade)) AND ag.grade_level_id IS NULL;
--- Propagate only already-resolved assignment identity to dependent historical records.
-UPDATE teacher_lesson_sessions s SET grade_level_id=ag.grade_level_id
-FROM teacher_assignment_grades ag
-WHERE s.grade_level_id IS NULL AND ag.assignment_id=s.assignment_id AND ag.book_id=s.book_id
- AND ag.grade=s.grade AND ag.section IS NOT DISTINCT FROM s.section AND ag.academic_year=s.academic_year
- AND ag.grade_level_id IS NOT NULL;
-UPDATE assessments a SET grade_level_id=ag.grade_level_id
-FROM teacher_assignment_grades ag
-WHERE a.grade_level_id IS NULL AND ag.assignment_id=a.assignment_id AND ag.book_id=a.book_id
- AND ag.grade=a.grade AND ag.section IS NOT DISTINCT FROM a.section AND ag.academic_year=a.academic_year
- AND ag.grade_level_id IS NOT NULL;
--- Stage-aware uniqueness for new assignments; retain a separate legacy key for
--- unresolved historical rows so existing records are never deleted or merged.
-DROP INDEX IF EXISTS uq_assignment_grade_book_section_year;
-CREATE UNIQUE INDEX IF NOT EXISTS uq_assignment_grade_level_book_section_year
- ON teacher_assignment_grades(assignment_id,grade_level_id,book_id,COALESCE(section,''),academic_year)
- WHERE grade_level_id IS NOT NULL;
-CREATE UNIQUE INDEX IF NOT EXISTS uq_assignment_grade_legacy_book_section_year
- ON teacher_assignment_grades(assignment_id,grade,book_id,COALESCE(section,''),academic_year)
- WHERE grade_level_id IS NULL;
-CREATE INDEX IF NOT EXISTS idx_assignment_grade_level_year_scope
- ON teacher_assignment_grades(assignment_id,grade_level_id,academic_year,status)
- WHERE grade_level_id IS NOT NULL;
+
 -- One current academic year per school; preserve old assignments and lessons by year.
 INSERT INTO school_academic_year_settings(school_id,academic_year)
 SELECT sc.id,COALESCE((SELECT e.academic_year FROM enrollments e WHERE e.school_id=sc.id AND e.status='active' ORDER BY e.academic_year DESC LIMIT 1),'2026-2027') FROM schools sc ON CONFLICT(school_id) DO NOTHING;
@@ -696,3 +619,82 @@ END $assessment_scope_constraints$;
 
 
 `;
+
+-- Add stable grade-level identity to every academic scope. Legacy rows are
+-- backfilled only when the stage/grade match is unambiguous; ambiguous history
+-- remains intact with a NULL grade_level_id for explicit administrative review.
+CREATE UNIQUE INDEX IF NOT EXISTS uq_school_grade_levels_id_school ON school_grade_levels(id,school_id);
+ALTER TABLE books ADD COLUMN IF NOT EXISTS grade_level_id uuid;
+ALTER TABLE enrollments ADD COLUMN IF NOT EXISTS grade_level_id uuid;
+ALTER TABLE teacher_assignment_grades ADD COLUMN IF NOT EXISTS grade_level_id uuid;
+ALTER TABLE teacher_lesson_sessions ADD COLUMN IF NOT EXISTS grade_level_id uuid;
+ALTER TABLE assessments ADD COLUMN IF NOT EXISTS grade_level_id uuid;
+DO $grade_level_fk$
+BEGIN
+ IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='fk_books_grade_level_school' AND conrelid='books'::regclass) THEN
+  ALTER TABLE books ADD CONSTRAINT fk_books_grade_level_school FOREIGN KEY(grade_level_id,school_id) REFERENCES school_grade_levels(id,school_id) ON DELETE RESTRICT NOT VALID;
+ END IF;
+ IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='fk_enrollments_grade_level_school' AND conrelid='enrollments'::regclass) THEN
+  ALTER TABLE enrollments ADD CONSTRAINT fk_enrollments_grade_level_school FOREIGN KEY(grade_level_id,school_id) REFERENCES school_grade_levels(id,school_id) ON DELETE RESTRICT NOT VALID;
+ END IF;
+ IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='fk_assignment_grades_grade_level_school' AND conrelid='teacher_assignment_grades'::regclass) THEN
+  ALTER TABLE teacher_assignment_grades ADD CONSTRAINT fk_assignment_grades_grade_level_school FOREIGN KEY(grade_level_id) REFERENCES school_grade_levels(id) ON DELETE RESTRICT NOT VALID;
+ END IF;
+ IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='fk_lesson_sessions_grade_level_school' AND conrelid='teacher_lesson_sessions'::regclass) THEN
+  ALTER TABLE teacher_lesson_sessions ADD CONSTRAINT fk_lesson_sessions_grade_level_school FOREIGN KEY(grade_level_id,school_id) REFERENCES school_grade_levels(id,school_id) ON DELETE RESTRICT NOT VALID;
+ END IF;
+ IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='fk_assessments_grade_level_school' AND conrelid='assessments'::regclass) THEN
+  ALTER TABLE assessments ADD CONSTRAINT fk_assessments_grade_level_school FOREIGN KEY(grade_level_id,school_id) REFERENCES school_grade_levels(id,school_id) ON DELETE RESTRICT NOT VALID;
+ END IF;
+END $grade_level_fk$;
+-- Resolve enrollment history using its stored stage snapshot, never grade name alone.
+UPDATE enrollments e SET grade_level_id=g.id
+FROM school_academic_stages s JOIN school_grade_levels g ON g.stage_id=s.id AND g.school_id=s.school_id
+WHERE e.grade_level_id IS NULL AND s.school_id=e.school_id
+ AND lower(trim(s.name))=lower(trim(e.stage_name))
+ AND lower(trim(g.name))=lower(trim(e.grade));
+-- Resolve books only when a grade label identifies exactly one grade level in the school.
+WITH unique_book_grades AS (
+ SELECT school_id,lower(trim(name)) AS grade_key,min(id::text)::uuid AS grade_level_id
+ FROM school_grade_levels GROUP BY school_id,lower(trim(name)) HAVING count(*)=1
+)
+UPDATE books b SET grade_level_id=u.grade_level_id
+FROM unique_book_grades u
+WHERE b.grade_level_id IS NULL AND b.school_id=u.school_id AND lower(trim(b.grade))=u.grade_key;
+-- Assignment rows inherit the book's resolved grade identity, otherwise only an
+-- unambiguous school-wide grade label is eligible for automatic backfill.
+UPDATE teacher_assignment_grades ag SET grade_level_id=b.grade_level_id
+FROM books b WHERE ag.grade_level_id IS NULL AND b.id=ag.book_id AND b.grade_level_id IS NOT NULL;
+WITH unique_assignment_grades AS (
+ SELECT ta.school_id,lower(trim(ag.grade)) AS grade_key,min(g.id::text)::uuid AS grade_level_id
+ FROM teacher_assignment_grades ag JOIN teacher_assignments ta ON ta.id=ag.assignment_id
+ JOIN school_grade_levels g ON g.school_id=ta.school_id AND lower(trim(g.name))=lower(trim(ag.grade))
+ WHERE ag.grade_level_id IS NULL GROUP BY ta.school_id,lower(trim(ag.grade)) HAVING count(DISTINCT g.id)=1
+)
+UPDATE teacher_assignment_grades ag SET grade_level_id=u.grade_level_id
+FROM teacher_assignments ta, unique_assignment_grades u
+WHERE ta.id=ag.assignment_id AND u.school_id=ta.school_id
+ AND u.grade_key=lower(trim(ag.grade)) AND ag.grade_level_id IS NULL;
+-- Propagate only already-resolved assignment identity to dependent historical records.
+UPDATE teacher_lesson_sessions s SET grade_level_id=ag.grade_level_id
+FROM teacher_assignment_grades ag
+WHERE s.grade_level_id IS NULL AND ag.assignment_id=s.assignment_id AND ag.book_id=s.book_id
+ AND ag.grade=s.grade AND ag.section IS NOT DISTINCT FROM s.section AND ag.academic_year=s.academic_year
+ AND ag.grade_level_id IS NOT NULL;
+UPDATE assessments a SET grade_level_id=ag.grade_level_id
+FROM teacher_assignment_grades ag
+WHERE a.grade_level_id IS NULL AND ag.assignment_id=a.assignment_id AND ag.book_id=a.book_id
+ AND ag.grade=a.grade AND ag.section IS NOT DISTINCT FROM a.section AND ag.academic_year=a.academic_year
+ AND ag.grade_level_id IS NOT NULL;
+-- Stage-aware uniqueness for new assignments; retain a separate legacy key for
+-- unresolved historical rows so existing records are never deleted or merged.
+DROP INDEX IF EXISTS uq_assignment_grade_book_section_year;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_assignment_grade_level_book_section_year
+ ON teacher_assignment_grades(assignment_id,grade_level_id,book_id,COALESCE(section,''),academic_year)
+ WHERE grade_level_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_assignment_grade_legacy_book_section_year
+ ON teacher_assignment_grades(assignment_id,grade,book_id,COALESCE(section,''),academic_year)
+ WHERE grade_level_id IS NULL;
+CREATE INDEX IF NOT EXISTS idx_assignment_grade_level_year_scope
+ ON teacher_assignment_grades(assignment_id,grade_level_id,academic_year,status)
+ WHERE grade_level_id IS NOT NULL;
