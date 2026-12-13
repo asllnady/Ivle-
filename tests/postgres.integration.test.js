@@ -506,7 +506,7 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     try {
       await revokeClient.query('BEGIN');
       await revokeClient.query(
-        "UPDATE teacher_assignment_grades SET status='inactive' WHERE assignment_id=$1 AND book_id=$2 AND grade='Grade 6' AND section='A'",
+        "UPDATE teacher_assignment_grades SET status='inactive' WHERE assignment_id=$1 AND book_id=$2 AND grade='Grade 6' AND section='A' AND academic_year='2027-2028'",
         [assignmentA, bookA]
       );
       let submissionSettled = false;
@@ -525,11 +525,11 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
       revokeClient.release();
     }
     await pool.query(
-      "UPDATE teacher_assignment_grades SET status='active' WHERE assignment_id=$1 AND book_id=$2 AND grade='Grade 6' AND section='A'",
+      "UPDATE teacher_assignment_grades SET status='active' WHERE assignment_id=$1 AND book_id=$2 AND grade='Grade 6' AND section='A' AND academic_year='2027-2028'",
       [assignmentA, bookA]
     );
 
-    await pool.query("UPDATE teacher_assignment_grades SET status='inactive' WHERE assignment_id=$1 AND book_id=$2 AND grade='Grade 6' AND section='A'", [assignmentA, bookA]);
+    await pool.query("UPDATE teacher_assignment_grades SET status='inactive' WHERE assignment_id=$1 AND book_id=$2 AND grade='Grade 6' AND section='A' AND academic_year='2027-2028'", [assignmentA, bookA]);
     const teacherConversationsAfterRevocation = await request('/api/teacher/conversations', teacherA);
     assert.equal(teacherConversationsAfterRevocation.status, 200);
     assert.equal(teacherConversationsAfterRevocation.data.some(x => x.conversation_id === sent.data.conversation_id), false,
@@ -576,11 +576,11 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     const inactiveGradeRow = adminAssignmentsWhileInactive.data.find(x => x.grade_link_id && x.grade_status === 'inactive' && x.teacher_id === teacherA.id);
     assert.ok(inactiveGradeRow, 'school admin can still see the inactive assignment to restore it');
     const gradeA = (await pool.query(
-      "SELECT id FROM teacher_assignment_grades WHERE assignment_id=$1 AND book_id=$2 AND grade='Grade 6' AND section='A'",
+      "SELECT id FROM teacher_assignment_grades WHERE assignment_id=$1 AND book_id=$2 AND grade='Grade 6' AND section='A' AND academic_year='2027-2028'",
       [assignmentA, bookA]
     )).rows[0].id;
     const gradeB = (await pool.query(
-      "SELECT id FROM teacher_assignment_grades WHERE assignment_id=$1 AND book_id=$2 AND grade='Grade 6' AND section='A'",
+      "SELECT id FROM teacher_assignment_grades WHERE assignment_id=$1 AND book_id=$2 AND grade='Grade 6' AND section='A' AND academic_year='2027-2028'",
       [assignmentB, bookB]
     )).rows[0].id;
     assert.equal((await request('/api/admin/assignments/' + assignmentB + '/grades/' + gradeB + '/reactivate', schoolAdminA, 'POST')).status, 404,
