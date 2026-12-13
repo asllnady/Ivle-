@@ -48,6 +48,7 @@ CREATE TABLE IF NOT EXISTS teacher_assignments (
  created_at timestamptz NOT NULL DEFAULT now(),
  UNIQUE(school_id,teacher_id,subject)
 );
+CREATE UNIQUE INDEX IF NOT EXISTS uq_teacher_assignments_id_school_teacher ON teacher_assignments(id,school_id,teacher_id);
 CREATE TABLE IF NOT EXISTS teacher_assignment_grades (
  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
  assignment_id uuid NOT NULL REFERENCES teacher_assignments(id) ON DELETE CASCADE,
