@@ -130,6 +130,10 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     assert.equal(promotion.status, 200, 'school admin can promote a student into the next academic year');
     assert.equal(promotion.data.promoted_count, 1);
     assert.equal(promotion.data.current_academic_year, '2027-2028', 'school year advances automatically when all active enrollments are moved');
+    assert.equal((await request('/api/admin/assignments/' + assignmentA + '/grades/' + historicalGradeLink + '/reactivate', schoolAdminA, 'POST')).status, 404,
+      'school admin cannot reactivate an assignment from a previous academic year');
+    assert.equal((await pool.query('SELECT status FROM teacher_assignment_grades WHERE id=$1', [historicalGradeLink])).rows[0].status, 'inactive',
+      'historical assignment remains preserved and inactive after attempted reactivation');
     const autoYearStudent = await request('/api/users', schoolAdminA, 'POST', {
       full_name: 'Current Year Student', login_id: 'current-year-' + randomUUID(),
       role: 'student', grade: 'Grade 8', section: 'E'
@@ -277,10 +281,10 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
       'INSERT INTO books(school_id,title,subject,grade,created_by) VALUES($1,$2,$3,$4,$5) RETURNING id',
       [schoolA, 'Historical assigned book ' + randomUUID(), 'Mathematics', 'Grade 6', schoolAdminA.id]
     )).rows[0].id;
-    await pool.query(
-      "INSERT INTO teacher_assignment_grades(assignment_id,grade,section,book_id,status) VALUES($1,'Grade 6','H',$2,'inactive')",
+    const historicalGradeLink = (await pool.query(
+      "INSERT INTO teacher_assignment_grades(assignment_id,grade,section,book_id,status) VALUES($1,'Grade 6','H',$2,'inactive') RETURNING id",
       [assignmentA, historicalBook]
-    );
+    )).rows[0].id;
     const changeHistoricalBook = await request('/api/books/' + historicalBook, schoolAdminA, 'PUT', {
       title: 'Historical assigned book', subject: 'Science', grade: 'Grade 7'
     });
