@@ -132,6 +132,16 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     assert.deepEqual(promotionHistory.rows.map(x => [x.grade,x.section,x.academic_year,x.status]), [
       ['Grade 7','C','2026-2027','completed'], ['Grade 8','D','2027-2028','active']
     ], 'promotion preserves the previous enrollment and creates a new active enrollment');
+    const adminHistory = await request('/api/admin/students/' + newStudent.data.id + '/academic-history', schoolAdminA);
+    assert.equal(adminHistory.status, 200, 'school admin can view a student academic history in their own school');
+    assert.deepEqual(adminHistory.data.history.map(x => [x.grade,x.section,x.academic_year,x.status,x.stage_name]), [
+      ['Grade 8','D','2027-2028','active','Middle'], ['Grade 7','C','2026-2027','completed',null]
+    ], 'academic history keeps the stage snapshot for new enrollments and does not guess older stage data');
+    const studentHistory = await request('/api/student/academic-history', newStudent.data);
+    assert.equal(studentHistory.status, 200, 'student can view their own academic history');
+    assert.equal(studentHistory.data.history.length, 2);
+    const foreignHistory = await request('/api/admin/students/' + newStudent.data.id + '/academic-history', schoolAdminB);
+    assert.equal(foreignHistory.status, 404, 'another school cannot read this student academic history');
     const promotedUser = await pool.query('SELECT grade,section FROM users WHERE id=$1', [newStudent.data.id]);
     assert.equal(promotedUser.rows[0].grade, 'Grade 8');
     assert.equal(promotedUser.rows[0].section, 'D');
