@@ -481,6 +481,29 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     const exceededAttempts = await request('/api/student/assessments/' + oneAttemptAssessment + '/start', studentA, 'POST', {});
     assert.equal(exceededAttempts.status, 409, 'student cannot exceed the configured maximum attempt count');
 
+    const concurrentAssessment = (await pool.query(
+      "INSERT INTO assessments(school_id,academic_year,teacher_id,assignment_id,book_id,grade,section,assessment_type,title,delivery_mode,max_score,max_attempts,status) VALUES($1,'2027-2028',$2,$3,$4,'Grade 6','A','monthly','Concurrent start security test','online',10,1,'published') RETURNING id",
+      [schoolA, teacherA.id, assignmentA, bookA]
+    )).rows[0].id;
+    await pool.query(
+      "INSERT INTO assessment_questions(assessment_id,question_text,question_type,options,correct_answer,points,position) VALUES($1,'Choose A','multiple_choice',$2::jsonb,'A',10,1)",
+      [concurrentAssessment, JSON.stringify(['A','B'])]
+    );
+    const concurrentStarts = await Promise.all([
+      request('/api/student/assessments/' + concurrentAssessment + '/start', studentA, 'POST', {}),
+      request('/api/student/assessments/' + concurrentAssessment + '/start', studentA, 'POST', {})
+    ]);
+    assert.ok(concurrentStarts.every(x => x.status === 201 || x.status === 200),
+      'simultaneous start requests resume or create an allowed attempt without a race failure');
+    assert.equal(concurrentStarts[0].data.attempt.id, concurrentStarts[1].data.attempt.id,
+      'simultaneous start requests cannot create duplicate attempts for the same student');
+    const concurrentAttemptCount = await pool.query(
+      'SELECT count(*)::int AS count FROM assessment_attempts WHERE assessment_id=$1 AND student_id=$2',
+      [concurrentAssessment, studentA.id]
+    );
+    assert.equal(concurrentAttemptCount.rows[0].count, 1,
+      'database contains exactly one attempt after simultaneous start requests');
+
     const historicalBook = (await pool.query(
       'INSERT INTO books(school_id,title,subject,grade,created_by) VALUES($1,$2,$3,$4,$5) RETURNING id',
       [schoolA, 'Historical assigned book ' + randomUUID(), 'Mathematics', 'Grade 6', schoolAdminA.id]
