@@ -134,7 +134,7 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     assert.equal(duplicateWithinStage.status, 400, 'duplicate grade labels within the same stage are rejected');
     assert.equal(duplicateWithinStage.data.error, 'invalid_or_duplicate_grade');
     const restoredPromotionStructure = await request('/api/admin/academic-structure', schoolAdminA, 'PUT', { stages: [
-      { name: 'Primary', grades: ['Grade 7', 'Grade 8', 'Grade 9'] },
+      { name: 'Primary', grades: ['Grade 7'] },
       { name: 'Middle', grades: ['Grade 8', 'Grade 9'] }
     ] });
     assert.equal(restoredPromotionStructure.status, 200, 'restore the promotion fixture grades after testing repeated labels');
