@@ -9,10 +9,10 @@ if (!process.env.DATABASE_URL) {
 }
 
 const auditSql = await readFile(new URL('../database/pre-migration-audit.sql', import.meta.url), 'utf8');
-if (!/^\\s*BEGIN TRANSACTION READ ONLY;/i.test(auditSql) || !/ROLLBACK;\\s*$/i.test(auditSql)) {
+if (!/^\s*BEGIN TRANSACTION READ ONLY;/i.test(auditSql) || !/ROLLBACK;\s*$/i.test(auditSql)) {
   throw new Error('Refusing to run: audit SQL must begin READ ONLY and end with ROLLBACK.');
 }
-if (/^\\s*(INSERT|UPDATE|DELETE|ALTER|CREATE|DROP|TRUNCATE|GRANT|REVOKE)\\b/im.test(auditSql)) {
+if (/^\s*(INSERT|UPDATE|DELETE|ALTER|CREATE|DROP|TRUNCATE|GRANT|REVOKE)\b/im.test(auditSql)) {
   throw new Error('Refusing to run: audit SQL contains a data/schema mutation statement.');
 }
 
@@ -30,11 +30,11 @@ try {
   for (const result of resultSets) {
     if (result?.command !== 'SELECT') continue;
     index += 1;
-    process.stdout.write('\\nAUDIT RESULT ' + index + ' (' + result.rowCount + ' rows)\\n');
-    if (result.rows?.length) process.stdout.write(JSON.stringify(result.rows, null, 2) + '\\n');
-    else process.stdout.write('No rows returned.\\n');
+    process.stdout.write('\nAUDIT RESULT ' + index + ' (' + result.rowCount + ' rows)\n');
+    if (result.rows?.length) process.stdout.write(JSON.stringify(result.rows, null, 2) + '\n');
+    else process.stdout.write('No rows returned.\n');
   }
-  process.stdout.write('\\nRead-only database audit completed. Review all rows before migration.\\n');
+  process.stdout.write('\nRead-only database audit completed. Review all rows before migration.\n');
 } catch (error) {
   try { await client.query('ROLLBACK'); } catch {}
   throw error;
