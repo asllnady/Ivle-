@@ -229,7 +229,7 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     )).rows[0].id;
     const mismatchedHomeworkSchoolSubmission = (await pool.query(
       "INSERT INTO homework_submissions(homework_id,school_id,student_id,status) VALUES($1,$2,$3,'submitted') RETURNING id",
-      [homeworkA.data.homework.id, schoolB, studentC.id]
+      [homeworkB.data.homework.id, schoolB, studentC.id]
     )).rows[0].id;
 
     const submissions = await request('/api/teacher/homework/' + homeworkA.data.homework.id + '/submissions', teacherA);
