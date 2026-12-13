@@ -27,11 +27,27 @@ app.get('/api/admin/assessments',auth,allow('school_admin'),async(req,res)=>{
  const rows=await q(`SELECT a.id,a.academic_year,a.assessment_type,a.period_label,a.term,a.title,a.grade,a.section,a.max_score,a.delivery_mode,a.status,a.created_at,b.title AS book_title,u.full_name AS teacher_name,
  (SELECT count(*)::int FROM enrollments en JOIN users su ON su.id=en.student_id AND su.school_id=en.school_id AND su.role='student' AND su.is_active=true WHERE en.school_id=a.school_id AND en.academic_year=a.academic_year AND en.grade=a.grade AND en.section IS NOT DISTINCT FROM a.section) AS student_count,
  (SELECT count(*)::int FROM assessment_results z WHERE z.assessment_id=a.id AND z.school_id=a.school_id AND z.academic_year=a.academic_year) AS result_count,
- (SELECT count(*)::int FROM assessment_attempts t WHERE t.assessment_id=a.id AND t.school_id=a.school_id AND t.academic_year=a.academic_year) AS attempt_count
+ (SELECT count(*)::int FROM assessment_attempts t WHERE t.assessment_id=a.id AND t.school_id=a.school_id AND t.academic_year=a.academic_year) AS attempt_count,
+ COALESCE(er.approved,false) AS email_release_approved,er.approved_at AS email_release_approved_at
  FROM assessments a JOIN books b ON b.id=a.book_id AND b.school_id=a.school_id JOIN users u ON u.id=a.teacher_id AND u.school_id=a.school_id
+ LEFT JOIN assessment_email_releases er ON er.assessment_id=a.id AND er.school_id=a.school_id
  WHERE a.school_id=$1 AND a.academic_year=$2 AND ($3='' OR a.assessment_type=$3)
  ORDER BY a.created_at DESC`,[req.user.school_id,selectedYear,type]);
  res.json(rows.rows);
+});
+app.put('/api/admin/assessments/:id/email-release',auth,allow('school_admin'),async(req,res)=>{
+ const approved=req.body?.approved;
+ if(typeof approved!=='boolean')return res.status(400).json({error:'approved_boolean_required'});
+ const assessment=await q("SELECT id,assessment_type FROM assessments WHERE id=$1 AND school_id=$2",[req.params.id,req.user.school_id]);
+ if(!assessment.rowCount)return res.status(404).json({error:'assessment_not_found'});
+ if(!['midterm','final'].includes(assessment.rows[0].assessment_type))return res.status(409).json({error:'email_release_only_for_midterm_and_final'});
+ const saved=await q(`INSERT INTO assessment_email_releases(assessment_id,school_id,approved,approved_by,approved_at,updated_at)
+ VALUES($1,$2,$3,CASE WHEN $3 THEN $4 ELSE NULL END,CASE WHEN $3 THEN now() ELSE NULL END,now())
+ ON CONFLICT(assessment_id) DO UPDATE SET approved=EXCLUDED.approved,approved_by=EXCLUDED.approved_by,approved_at=EXCLUDED.approved_at,updated_at=now()
+ WHERE assessment_email_releases.school_id=EXCLUDED.school_id
+ RETURNING assessment_id,approved,approved_by,approved_at,updated_at`,[req.params.id,req.user.school_id,approved,req.user.sub]);
+ if(!saved.rowCount)return res.status(404).json({error:'assessment_not_found'});
+ res.json(saved.rows[0]);
 });
 app.get('/api/admin/annual-grade-report',auth,allow('school_admin'),async(req,res)=>{
  const year=String(req.query.academic_year||'').trim();
