@@ -311,8 +311,10 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
 
     // School-admin assessment report routes are scoped by school and retain the
     // student's result against the enrollment year in which the assessment ran.
+    // studentA already has an active 2027-2028 enrollment from the shared
+    // fixture above; add only the historical enrollment needed by this report.
     await pool.query(
-      "INSERT INTO enrollments(school_id,student_id,grade,section,academic_year,status) VALUES($1,$2,'Grade 6','A','2026-2027','completed'),($1,$2,'Grade 7','C','2027-2028','active')",
+      "INSERT INTO enrollments(school_id,student_id,grade,section,academic_year,status) VALUES($1,$2,'Grade 6','A','2026-2027','completed')",
       [schoolA, studentA.id]
     );
     const reportAssessment = (await pool.query(
