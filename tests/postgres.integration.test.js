@@ -311,6 +311,33 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     });
     assert.equal(overwrite.status, 409, 'a reviewed submission must not be overwritten');
 
+    const revokeClient = await pool.connect();
+    try {
+      await revokeClient.query('BEGIN');
+      await revokeClient.query(
+        "UPDATE teacher_assignment_grades SET status='inactive' WHERE assignment_id=$1 AND book_id=$2 AND grade='Grade 6' AND section='A'",
+        [assignmentA, bookA]
+      );
+      let submissionSettled = false;
+      const racingSubmission = request('/api/student/homework/' + homeworkA.data.homework.id + '/submit', studentA, 'POST', {
+        answers: [{ question_id: detailA.data.questions[0].id, answer_text: 'Attempt during revocation' }]
+      }).finally(() => { submissionSettled = true; });
+      await new Promise(resolve => setTimeout(resolve, 75));
+      assert.equal(submissionSettled, false, 'submission waits while the assignment revocation transaction holds its row lock');
+      await revokeClient.query('COMMIT');
+      const raced = await racingSubmission;
+      assert.equal(raced.status, 404, 'submission is denied when assignment revocation wins the row-lock race');
+    } catch (e) {
+      await revokeClient.query('ROLLBACK').catch(() => {});
+      throw e;
+    } finally {
+      revokeClient.release();
+    }
+    await pool.query(
+      "UPDATE teacher_assignment_grades SET status='active' WHERE assignment_id=$1 AND book_id=$2 AND grade='Grade 6' AND section='A'",
+      [assignmentA, bookA]
+    );
+
     await pool.query("UPDATE teacher_assignment_grades SET status='inactive' WHERE assignment_id=$1 AND book_id=$2 AND grade='Grade 6' AND section='A'", [assignmentA, bookA]);
     const teacherConversationsAfterRevocation = await request('/api/teacher/conversations', teacherA);
     assert.equal(teacherConversationsAfterRevocation.status, 200);
