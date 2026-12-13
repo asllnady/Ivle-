@@ -451,7 +451,7 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     });
     assert.equal(otherSchoolExcel.status, 200);
     const otherSchoolBytes = Buffer.from(await otherSchoolExcel.arrayBuffer());
-    assert.equal(otherSchoolBytes.includes(Buffer.from(studentA.full_name)), false,
+    assert.equal(otherSchoolBytes.includes(Buffer.from(excelStudentName)), false,
       'Excel export never includes students from another school');
 
     // Teacher grading and paper-score entry are restricted to the teacher who
