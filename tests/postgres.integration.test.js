@@ -184,6 +184,20 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
       );
     }
 
+    const historicalBook = (await pool.query(
+      'INSERT INTO books(school_id,title,subject,grade,created_by) VALUES($1,$2,$3,$4,$5) RETURNING id',
+      [schoolA, 'Historical assigned book ' + randomUUID(), 'Mathematics', 'Grade 6', schoolAdminA.id]
+    )).rows[0].id;
+    await pool.query(
+      "INSERT INTO teacher_assignment_grades(assignment_id,grade,section,book_id,status) VALUES($1,'Grade 6','H',$2,'inactive')",
+      [assignmentA, historicalBook]
+    );
+    const changeHistoricalBook = await request('/api/books/' + historicalBook, schoolAdminA, 'PUT', {
+      title: 'Historical assigned book', subject: 'Science', grade: 'Grade 7'
+    });
+    assert.equal(changeHistoricalBook.status, 409,
+      'subject or grade cannot change while even an inactive historical assignment references the book');
+
     const addLesson = async (school, teacher, assignment, book, section, title) => (await pool.query(
       'INSERT INTO teacher_lesson_sessions(school_id,teacher_id,assignment_id,grade,section,book_id,title,lesson_title,status,lesson_content) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id',
       [school, teacher, assignment, 'Grade 6', section, book, 'Lesson', title, 'published', 'Integration lesson body']
