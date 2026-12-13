@@ -96,6 +96,47 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     assert.equal(newStudentEnrollment.rows[0].grade, 'Grade 7');
     assert.equal(newStudentEnrollment.rows[0].section, 'C');
 
+    await pool.query('UPDATE users SET must_change_password=false WHERE id=$1', [newStudent.data.id]);
+    const promotionRoster = await request('/api/admin/students/promotion-roster?academic_year=2026-2027', schoolAdminA);
+    assert.equal(promotionRoster.status, 200, 'school admin can view the current-year promotion roster');
+    assert.ok(promotionRoster.data.some(x => x.id === newStudent.data.id));
+    const foreignPromotionStudent = await addUser(schoolB, 'Foreign Promotion Student ' + randomUUID(), 'student', 'Grade 9', 'Z');
+    await pool.query(
+      'INSERT INTO enrollments(school_id,student_id,grade,section,academic_year,status) VALUES($1,$2,$3,$4,$5,$6)',
+      [schoolB, foreignPromotionStudent.id, 'Grade 9', 'Z', '2026-2027', 'active']
+    );
+    const promotion = await request('/api/admin/students/promote', schoolAdminA, 'POST', {
+      from_academic_year: '2026-2027', to_academic_year: '2027-2028',
+      decisions: [{ student_id: newStudent.data.id, grade: 'Grade 8', section: 'D' }]
+    });
+    assert.equal(promotion.status, 200, 'school admin can promote a student into the next academic year');
+    assert.equal(promotion.data.promoted_count, 1);
+    const promotionHistory = await pool.query(
+      'SELECT grade,section,academic_year,status FROM enrollments WHERE student_id=$1 ORDER BY academic_year',
+      [newStudent.data.id]
+    );
+    assert.deepEqual(promotionHistory.rows.map(x => [x.grade,x.section,x.academic_year,x.status]), [
+      ['Grade 7','C','2026-2027','completed'], ['Grade 8','D','2027-2028','active']
+    ], 'promotion preserves the previous enrollment and creates a new active enrollment');
+    const promotedUser = await pool.query('SELECT grade,section FROM users WHERE id=$1', [newStudent.data.id]);
+    assert.equal(promotedUser.rows[0].grade, 'Grade 8');
+    assert.equal(promotedUser.rows[0].section, 'D');
+    const duplicatePromotion = await request('/api/admin/students/promote', schoolAdminA, 'POST', {
+      from_academic_year: '2026-2027', to_academic_year: '2027-2028',
+      decisions: [{ student_id: newStudent.data.id, grade: 'Grade 8', section: 'D' }]
+    });
+    assert.equal(duplicatePromotion.status, 404, 'a completed old-year enrollment cannot be promoted again');
+    const foreignPromotion = await request('/api/admin/students/promote', schoolAdminA, 'POST', {
+      from_academic_year: '2026-2027', to_academic_year: '2027-2028',
+      decisions: [{ student_id: foreignPromotionStudent.id, grade: 'Grade 10', section: 'A' }]
+    });
+    assert.equal(foreignPromotion.status, 404, 'school admin cannot promote students from another school');
+    const teacherPromotion = await request('/api/admin/students/promote', teacherA, 'POST', {
+      from_academic_year: '2026-2027', to_academic_year: '2027-2028',
+      decisions: [{ student_id: newStudent.data.id, grade: 'Grade 9', section: 'A' }]
+    });
+    assert.equal(teacherPromotion.status, 403, 'teachers cannot perform student promotions');
+
     const rollbackLogin = 'rollback-student-' + randomUUID();
     const rollbackResponse = await request('/api/users', schoolAdminA, 'POST', {
       full_name: 'Must Roll Back', login_id: rollbackLogin, role: 'student',
