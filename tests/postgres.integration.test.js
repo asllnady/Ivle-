@@ -358,6 +358,67 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     assert.equal(historicalAssessmentReport.data.students.find(x => x.student_id === studentA.id).score, '82.00',
       'historical score remains linked to the completed enrollment year after student promotion');
 
+    // Online assessment security: hide question content before opening, keep
+    // answer keys private, bind attempts to their owner, and enforce duration
+    // and maximum attempts on the server.
+    const futureOnlineAssessment = (await pool.query(
+      "INSERT INTO assessments(school_id,academic_year,teacher_id,assignment_id,book_id,grade,section,assessment_type,title,delivery_mode,duration_minutes,max_score,max_attempts,starts_at,ends_at,status) VALUES($1,'2027-2028',$2,$3,$4,'Grade 6','A','monthly','Future online security test','online',30,10,1,now()+interval '1 hour',now()+interval '2 hours','published') RETURNING id",
+      [schoolA, teacherA.id, assignmentA, bookA]
+    )).rows[0].id;
+    const futureQuestion = (await pool.query(
+      "INSERT INTO assessment_questions(assessment_id,question_text,question_type,options,correct_answer,points,position) VALUES($1,'Which answer is correct?','multiple_choice',$2::jsonb,'A',10,1) RETURNING id",
+      [futureOnlineAssessment, JSON.stringify(['A','B'])]
+    )).rows[0].id;
+    const futureDetails = await request('/api/student/assessments/' + futureOnlineAssessment, studentA);
+    assert.equal(futureDetails.status, 200, 'student can view published assessment details before the exam window');
+    assert.deepEqual(futureDetails.data.questions, [], 'question content stays hidden before the opening time');
+    assert.equal((await request('/api/student/assessments/' + futureOnlineAssessment + '/start', studentA, 'POST', {})).status, 404,
+      'student cannot start an online assessment before its opening time');
+    await pool.query("UPDATE assessments SET starts_at=now()-interval '1 minute',ends_at=now()+interval '1 hour' WHERE id=$1", [futureOnlineAssessment]);
+    const openDetails = await request('/api/student/assessments/' + futureOnlineAssessment, studentA);
+    assert.equal(openDetails.data.questions.length, 1, 'questions become visible during the allowed exam window');
+    assert.equal(Object.hasOwn(openDetails.data.questions[0], 'correct_answer'), false,
+      'student question payload never contains the correct answer');
+    const startedAttempt = await request('/api/student/assessments/' + futureOnlineAssessment + '/start', studentA, 'POST', {});
+    assert.equal(startedAttempt.status, 201, 'eligible student can start an open online assessment');
+    const ownedAttemptId = startedAttempt.data.attempt.id;
+    const foreignAttemptSubmit = await request('/api/student/assessments/' + futureOnlineAssessment + '/submit', studentB, 'POST', {
+      attempt_id: ownedAttemptId, answers: [{ question_id: futureQuestion, answer_text: 'A' }]
+    });
+    assert.equal(foreignAttemptSubmit.status, 404, 'another student cannot submit an attempt they do not own');
+    const closedWindow = (await pool.query(
+      "INSERT INTO assessments(school_id,academic_year,teacher_id,assignment_id,book_id,grade,section,assessment_type,title,delivery_mode,duration_minutes,max_score,max_attempts,starts_at,ends_at,status) VALUES($1,'2027-2028',$2,$3,$4,'Grade 6','A','monthly','Expired duration security test','online',1,10,2,now()-interval '1 hour',now()+interval '1 hour','published') RETURNING id",
+      [schoolA, teacherA.id, assignmentA, bookA]
+    )).rows[0].id;
+    const expiredQuestion = (await pool.query(
+      "INSERT INTO assessment_questions(assessment_id,question_text,question_type,options,correct_answer,points,position) VALUES($1,'Choose A','multiple_choice',$2::jsonb,'A',10,1) RETURNING id",
+      [closedWindow, JSON.stringify(['A','B'])]
+    )).rows[0].id;
+    const expiredStart = await request('/api/student/assessments/' + closedWindow + '/start', studentA, 'POST', {});
+    assert.equal(expiredStart.status, 201);
+    await pool.query("UPDATE assessment_attempts SET started_at=now()-interval '2 minutes' WHERE id=$1", [expiredStart.data.attempt.id]);
+    const expiredSubmit = await request('/api/student/assessments/' + closedWindow + '/submit', studentA, 'POST', {
+      attempt_id: expiredStart.data.attempt.id, answers: [{ question_id: expiredQuestion, answer_text: 'A' }]
+    });
+    assert.equal(expiredSubmit.status, 409, 'server rejects submissions after the allowed attempt duration');
+    const oneAttemptAssessment = (await pool.query(
+      "INSERT INTO assessments(school_id,academic_year,teacher_id,assignment_id,book_id,grade,section,assessment_type,title,delivery_mode,max_score,max_attempts,starts_at,ends_at,status) VALUES($1,'2027-2028',$2,$3,$4,'Grade 6','A','midterm','Maximum attempts security test','online',10,1,now()-interval '1 minute',now()+interval '1 hour','published') RETURNING id",
+      [schoolA, teacherA.id, assignmentA, bookA]
+    )).rows[0].id;
+    const oneAttemptQuestion = (await pool.query(
+      "INSERT INTO assessment_questions(assessment_id,question_text,question_type,options,correct_answer,points,position) VALUES($1,'Choose A','multiple_choice',$2::jsonb,'A',10,1) RETURNING id",
+      [oneAttemptAssessment, JSON.stringify(['A','B'])]
+    )).rows[0].id;
+    const oneAttemptStart = await request('/api/student/assessments/' + oneAttemptAssessment + '/start', studentA, 'POST', {});
+    assert.equal(oneAttemptStart.status, 201);
+    const oneAttemptSubmit = await request('/api/student/assessments/' + oneAttemptAssessment + '/submit', studentA, 'POST', {
+      attempt_id: oneAttemptStart.data.attempt.id, answers: [{ question_id: oneAttemptQuestion, answer_text: 'A' }]
+    });
+    assert.equal(oneAttemptSubmit.status, 201, 'student can submit a valid attempt');
+    assert.equal(oneAttemptSubmit.data.result.score, '10.00', 'objective answers are scored on the server');
+    const exceededAttempts = await request('/api/student/assessments/' + oneAttemptAssessment + '/start', studentA, 'POST', {});
+    assert.equal(exceededAttempts.status, 409, 'student cannot exceed the configured maximum attempt count');
+
     const historicalBook = (await pool.query(
       'INSERT INTO books(school_id,title,subject,grade,created_by) VALUES($1,$2,$3,$4,$5) RETURNING id',
       [schoolA, 'Historical assigned book ' + randomUUID(), 'Mathematics', 'Grade 6', schoolAdminA.id]
