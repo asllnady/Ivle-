@@ -28,6 +28,9 @@ jobs:
       JWT_SECRET: integration-test-secret-with-enough-length
       PORT: 8000
       TEST_BASE_URL: http://127.0.0.1:8000
+      BREVO_API_KEY: integration-test-key
+      BREVO_SENDER_EMAIL: no-reply@example.test
+      BREVO_API_URL: http://127.0.0.1:8025/v3/smtp/email
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -37,6 +40,16 @@ jobs:
       - run: npm ci
       - run: npm run check
       - run: npm test
+      - name: Start mock Brevo provider
+        run: |
+          node tests/mock-brevo-server.js > /tmp/mock-brevo.log 2>&1 &
+          for i in {1..20}; do
+            if curl --silent --output /dev/null http://127.0.0.1:8025/health; then exit 0; fi
+            if curl --silent --output /dev/null -X POST http://127.0.0.1:8025/v3/smtp/email; then exit 0; fi
+            sleep 1
+          done
+          cat /tmp/mock-brevo.log
+          exit 1
       - name: Start API for PostgreSQL integration tests
         run: |
           node src/server.js > /tmp/platform-server.log 2>&1 &
