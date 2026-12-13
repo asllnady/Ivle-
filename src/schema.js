@@ -136,24 +136,7 @@ BEGIN
  END IF;
 END $conversation_history$;
 
--- Preserve student questions and homework submissions/grades on account removal.
-DO $student_academic_history$
-BEGIN
- IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname='student_questions_student_id_fkey' AND conrelid='student_questions'::regclass) THEN
-   ALTER TABLE student_questions DROP CONSTRAINT student_questions_student_id_fkey;
- END IF;
- IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='fk_student_questions_student_history' AND conrelid='student_questions'::regclass) THEN
-   ALTER TABLE student_questions ADD CONSTRAINT fk_student_questions_student_history
-    FOREIGN KEY(student_id) REFERENCES users(id) ON DELETE RESTRICT;
- END IF;
- IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname='homework_submissions_student_id_fkey' AND conrelid='homework_submissions'::regclass) THEN
-   ALTER TABLE homework_submissions DROP CONSTRAINT homework_submissions_student_id_fkey;
- END IF;
- IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='fk_homework_submissions_student_history' AND conrelid='homework_submissions'::regclass) THEN
-   ALTER TABLE homework_submissions ADD CONSTRAINT fk_homework_submissions_student_history
-    FOREIGN KEY(student_id) REFERENCES users(id) ON DELETE RESTRICT;
- END IF;
-END $student_academic_history$;
+
 
 
 CREATE TABLE IF NOT EXISTS lesson_schedule (
@@ -300,5 +283,24 @@ CREATE TABLE IF NOT EXISTS homework_answers (
  UNIQUE(submission_id,question_id)
 );
 CREATE INDEX IF NOT EXISTS idx_homework_questions_order ON homework_questions(homework_id,position);
+
+-- Preserve student questions and homework submissions/grades on account removal.
+DO $student_academic_history$
+BEGIN
+ IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname='student_questions_student_id_fkey' AND conrelid='student_questions'::regclass) THEN
+   ALTER TABLE student_questions DROP CONSTRAINT student_questions_student_id_fkey;
+ END IF;
+ IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='fk_student_questions_student_history' AND conrelid='student_questions'::regclass) THEN
+   ALTER TABLE student_questions ADD CONSTRAINT fk_student_questions_student_history
+    FOREIGN KEY(student_id) REFERENCES users(id) ON DELETE RESTRICT;
+ END IF;
+ IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname='homework_submissions_student_id_fkey' AND conrelid='homework_submissions'::regclass) THEN
+   ALTER TABLE homework_submissions DROP CONSTRAINT homework_submissions_student_id_fkey;
+ END IF;
+ IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='fk_homework_submissions_student_history' AND conrelid='homework_submissions'::regclass) THEN
+   ALTER TABLE homework_submissions ADD CONSTRAINT fk_homework_submissions_student_history
+    FOREIGN KEY(student_id) REFERENCES users(id) ON DELETE RESTRICT;
+ END IF;
+END $student_academic_history$;
 
 `;
