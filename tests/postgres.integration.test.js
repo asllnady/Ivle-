@@ -221,12 +221,12 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     });
     assert.equal(sameSubjectOtherTeacher.status, 201, 'the same subject and class may be assigned to another teacher');
 
-    const duplicateWithinStage = await request('/api/admin/academic-structure', schoolAdminA, 'PUT', { stages: [
+    const duplicateWithinStage = await request('/api/admin/academic-structure', platformAdmin, 'PUT', { school_id: schoolA, stages: [
       { name: 'Basic', grades: ['الأول', 'الأول'] }
     ] });
     assert.equal(duplicateWithinStage.status, 400, 'duplicate grade labels within the same stage are rejected');
     assert.equal(duplicateWithinStage.data.error, 'invalid_or_duplicate_grade');
-    const restoredPromotionStructure = await request('/api/admin/academic-structure', schoolAdminA, 'PUT', { stages: [
+    const restoredPromotionStructure = await request('/api/admin/academic-structure', platformAdmin, 'PUT', { school_id: schoolA, stages: [
       { name: 'Primary', grades: ['Grade 7'] },
       { name: 'Middle', grades: ['Grade 8', 'Grade 9'] }
     ] });
