@@ -329,6 +329,23 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     const lessonC = await addLesson(schoolB, teacherB.id, assignmentB, bookB, 'A', 'School B lesson');
     await pool.query("INSERT INTO teacher_assignment_grades(assignment_id,grade,section,book_id,status,academic_year) VALUES($1,'Grade 6','A',$2,'active','2026-2027')", [assignmentA, bookA]);
     const oldYearLesson = (await pool.query("INSERT INTO teacher_lesson_sessions(school_id,teacher_id,assignment_id,grade,section,book_id,title,lesson_title,status,lesson_content,academic_year) VALUES($1,$2,$3,'Grade 6','A',$4,'Old year lesson','Old year lesson','published','This belongs to the previous academic year','2026-2027') RETURNING id", [schoolA, teacherA.id, assignmentA, bookA])).rows[0].id;
+    const oldYearConversation = (await pool.query(
+      "INSERT INTO lesson_conversations(school_id,lesson_id,student_id,teacher_id) VALUES($1,$2,$3,$4) RETURNING id",
+      [schoolA, oldYearLesson, studentA.id, teacherA.id]
+    )).rows[0].id;
+    await pool.query(
+      "INSERT INTO lesson_messages(conversation_id,sender_id,sender_role,message) VALUES($1,$2,'student','Previous-year message')",
+      [oldYearConversation, studentA.id]
+    );
+    const teacherConversations = await request('/api/teacher/conversations', teacherA);
+    assert.equal(teacherConversations.status, 200);
+    assert.equal(teacherConversations.data.some(x => x.conversation_id === oldYearConversation), false,
+      'teacher conversation list excludes lessons from previous academic years');
+    assert.equal((await request('/api/teacher/conversations/' + oldYearConversation + '/messages', teacherA)).status, 404,
+      'teacher cannot read messages from a previous-year lesson');
+    assert.equal((await request('/api/teacher/conversations/' + oldYearConversation + '/messages', teacherA, 'POST', {
+      message: 'Must not send in a previous-year lesson'
+    })).status, 404, 'teacher cannot send messages to a previous-year lesson');
 
     const lessonsA = await request('/api/student/lessons', studentA);
     assert.equal(lessonsA.status, 200);
