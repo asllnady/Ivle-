@@ -4,12 +4,12 @@ CREATE TABLE IF NOT EXISTS schools (id uuid PRIMARY KEY DEFAULT gen_random_uuid(
 
 -- Schools are suspended rather than hard-deleted so all tenant records remain auditable.
 CREATE OR REPLACE FUNCTION prevent_school_hard_delete()
-RETURNS trigger LANGUAGE plpgsql AS $
+RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
  RAISE EXCEPTION 'school_hard_delete_forbidden: suspend the school instead'
   USING ERRCODE = '23514';
 END;
-$;
+$$;
 DROP TRIGGER IF EXISTS trg_prevent_school_hard_delete ON schools;
 CREATE TRIGGER trg_prevent_school_hard_delete
  BEFORE DELETE ON schools
