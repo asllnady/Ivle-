@@ -50,6 +50,8 @@ jobs:
           done
           cat /tmp/mock-brevo.log
           exit 1
+      - name: Apply database schema to CI PostgreSQL
+        run: npm run db:migrate
       - name: Start API for PostgreSQL integration tests
         run: |
           node src/server.js > /tmp/platform-server.log 2>&1 &
