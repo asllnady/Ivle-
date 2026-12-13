@@ -242,6 +242,20 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     assert.deepEqual(studentConversationRowsAfterDisable.rows, studentConversationRowsBeforeDisable.rows,
       'deactivating a student preserves conversation and message history');
     await pool.query('UPDATE users SET is_active=true WHERE id=$1', [studentA.id]);
+    let studentHardDeleteError;
+    try {
+      await pool.query('DELETE FROM users WHERE id=$1', [studentA.id]);
+    } catch (error) {
+      studentHardDeleteError = error;
+    }
+    assert.equal(studentHardDeleteError?.code, '23503',
+      'hard deletion of a student with conversation history is restricted');
+    const retainedConversationHistory = await pool.query(
+      'SELECT c.id, COUNT(m.id)::int AS message_count FROM lesson_conversations c LEFT JOIN lesson_messages m ON m.conversation_id=c.id WHERE c.id=$1 GROUP BY c.id',
+      [sent.data.conversation_id]
+    );
+    assert.deepEqual(retainedConversationHistory.rows, studentConversationRowsBeforeDisable.rows,
+      'conversation and messages remain after a blocked hard-delete attempt');
     assert.equal((await request('/api/student/lessons/' + lessonC + '/messages', studentA, 'POST', { message: 'Unauthorized' })).status, 404);
 
     const studentMessageRevokeClient = await pool.connect();
