@@ -588,9 +588,25 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     assert.equal(oneAttemptSubmit.data.result.score, '10.00', 'objective answers are scored on the server');
     const objectiveApprovalState = await pool.query('SELECT teacher_approved FROM assessment_results WHERE assessment_id=$1 AND student_id=$2',[oneAttemptAssessment,studentA.id]);
     assert.equal(objectiveApprovalState.rows[0].teacher_approved,false,'automatic objective grading remains pending until teacher approval');
+    const pendingStudentList = await request('/api/student/assessments', studentA);
+    const pendingStudentResult = pendingStudentList.data.find(x => x.id === oneAttemptAssessment);
+    assert.ok(pendingStudentResult, 'student can still see the published assessment while its result awaits approval');
+    assert.deepEqual([pendingStudentResult.score,pendingStudentResult.result_max_score,pendingStudentResult.result_source], [null,null,null],
+      'student assessment list hides unapproved score, maximum score, and result source');
+    const pendingStudentDetails = await request('/api/student/assessments/' + oneAttemptAssessment, studentA);
+    assert.deepEqual([pendingStudentDetails.data.score,pendingStudentDetails.data.result_max_score,pendingStudentDetails.data.result_feedback], [null,null,null],
+      'student assessment details hide unapproved score, maximum score, and feedback');
+    assert.equal(pendingStudentDetails.data.teacher_approved,false, 'student UI can show that teacher approval is still pending without exposing the score');
     const autoApproved = await request('/api/teacher/assessments/' + oneAttemptAssessment + '/results/' + studentA.id + '/approve', teacherA, 'POST');
     assert.equal(autoApproved.status,200,'teacher can approve an automatically graded objective result');
     assert.equal(autoApproved.data.teacher_approved,true);
+    const approvedStudentList = await request('/api/student/assessments', studentA);
+    const approvedStudentResult = approvedStudentList.data.find(x => x.id === oneAttemptAssessment);
+    assert.deepEqual([approvedStudentResult.score,approvedStudentResult.result_max_score], ['10.00','10.00'],
+      'student assessment list reveals the score only after teacher approval');
+    const approvedStudentDetails = await request('/api/student/assessments/' + oneAttemptAssessment, studentA);
+    assert.deepEqual([approvedStudentDetails.data.score,approvedStudentDetails.data.result_max_score], ['10.00','10.00'],
+      'student assessment details reveal the score only after teacher approval');
     const exceededAttempts = await request('/api/student/assessments/' + oneAttemptAssessment + '/start', studentA, 'POST', {});
     assert.equal(exceededAttempts.status, 409, 'student cannot exceed the configured maximum attempt count');
 
