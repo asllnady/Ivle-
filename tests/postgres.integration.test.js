@@ -379,6 +379,48 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
       [historicalReportAssessment, studentA.id]
     );
     assert.equal(studentEmailLogs.rowCount, 0, 'invalid or unapproved requests do not create delivery records or store an email address');
+
+    // Exercise the successful delivery path with a mocked Brevo response.
+    // The test verifies the address is passed transiently to the provider,
+    // while only delivery metadata is persisted.
+    const originalFetch = global.fetch;
+    const previousBrevoKey = process.env.BREVO_API_KEY;
+    const previousBrevoSender = process.env.BREVO_SENDER_EMAIL;
+    let mockedBrevoPayload = null;
+    process.env.BREVO_API_KEY = 'test-brevo-key';
+    process.env.BREVO_SENDER_EMAIL = 'no-reply@example.test';
+    global.fetch = async (url, options) => {
+      if (String(url) === 'https://api.brevo.com/v3/smtp/email') {
+        mockedBrevoPayload = JSON.parse(options.body);
+        return new Response(JSON.stringify({messageId:'mock-brevo-message-id'}), {
+          status:201, headers:{'content-type':'application/json'}
+        });
+      }
+      return originalFetch(url, options);
+    };
+    try {
+      const emailSent = await request('/api/student/assessments/' + historicalReportAssessment + '/email-result',
+        studentA, 'POST', {email:'student@example.com'});
+      assert.equal(emailSent.status, 200, 'approved final result can be delivered through the provider');
+      assert.deepEqual(mockedBrevoPayload.to, [{email:'student@example.com'}],
+        'student-supplied address is passed to the email provider');
+      const sentEmailLog = await pool.query(
+        'SELECT status,provider_message_id FROM assessment_email_delivery_logs WHERE assessment_id=$1 AND student_id=$2',
+        [historicalReportAssessment, studentA.id]
+      );
+      assert.equal(sentEmailLog.rows[0].status, 'sent');
+      assert.equal(sentEmailLog.rows[0].provider_message_id, 'mock-brevo-message-id');
+      assert.equal((await request('/api/student/assessments/' + historicalReportAssessment + '/email-result',
+        studentA, 'POST', {email:'another@example.com'})).status, 409,
+        'a successful result email cannot be sent a second time');
+    } finally {
+      global.fetch = originalFetch;
+      if (previousBrevoKey === undefined) delete process.env.BREVO_API_KEY;
+      else process.env.BREVO_API_KEY = previousBrevoKey;
+      if (previousBrevoSender === undefined) delete process.env.BREVO_SENDER_EMAIL;
+      else process.env.BREVO_SENDER_EMAIL = previousBrevoSender;
+    }
+
     const releaseRevoke = await request('/api/admin/assessments/' + historicalReportAssessment + '/email-release', schoolAdminA, 'PUT', {approved:false});
     assert.equal(releaseRevoke.status, 200);
     assert.equal(releaseRevoke.data.approved, false);
