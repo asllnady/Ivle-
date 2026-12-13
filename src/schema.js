@@ -545,6 +545,25 @@ CREATE TABLE IF NOT EXISTS assessment_email_releases (
 CREATE INDEX IF NOT EXISTS idx_assessment_email_releases_school
  ON assessment_email_releases(school_id,approved,updated_at DESC);
 
+-- Delivery audit contains no recipient address or message body.
+CREATE TABLE IF NOT EXISTS assessment_email_delivery_logs (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+ assessment_id uuid NOT NULL REFERENCES assessments(id) ON DELETE RESTRICT,
+ result_id uuid NOT NULL REFERENCES assessment_results(id) ON DELETE RESTRICT,
+ school_id uuid NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+ student_id uuid NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+ status text NOT NULL CHECK(status IN ('queued','sent','failed')),
+ provider text NOT NULL DEFAULT 'brevo',
+ provider_message_id text,
+ failure_code text,
+ requested_at timestamptz NOT NULL DEFAULT now(),
+ sent_at timestamptz
+);
+CREATE INDEX IF NOT EXISTS idx_assessment_email_delivery_student
+ ON assessment_email_delivery_logs(school_id,student_id,requested_at DESC);
+CREATE INDEX IF NOT EXISTS idx_assessment_email_delivery_result
+ ON assessment_email_delivery_logs(result_id,status,requested_at DESC);
+
 -- Prevent cross-school, cross-year and cross-class assessment ownership.
 DO $assessment_scope_constraints$
 BEGIN
