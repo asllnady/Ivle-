@@ -104,7 +104,7 @@ app.post('/api/teacher/assessments',auth,allow('teacher'),async(req,res)=>{
 app.get('/api/teacher/assessments/:id/results',auth,allow('teacher'),async(req,res)=>{
  const a=await q(`SELECT id,grade,section,academic_year,max_score,delivery_mode FROM assessments a JOIN school_academic_year_settings ay ON ay.school_id=a.school_id AND ay.academic_year=a.academic_year WHERE a.id=$1 AND a.school_id=$2 AND a.teacher_id=$3`,[req.params.id,req.user.school_id,req.user.sub]);
  if(!a.rowCount)return res.status(404).json({error:'assessment_not_found'});
- const r=await q(`SELECT u.id AS student_id,u.full_name,en.grade,en.section,z.id AS result_id,z.score,z.max_score,z.result_source,z.feedback,z.recorded_at FROM users u JOIN enrollments en ON en.student_id=u.id AND en.school_id=u.school_id AND en.academic_year=$4 AND en.status='active' AND en.grade=$5 AND en.section IS NOT DISTINCT FROM $6 LEFT JOIN assessment_results z ON z.assessment_id=$1 AND z.student_id=u.id AND z.school_id=u.school_id AND z.academic_year=$4 WHERE u.school_id=$2 AND u.role='student' AND u.is_active=true ORDER BY u.full_name`,[req.params.id,req.user.school_id,a.rows[0].academic_year,a.rows[0].grade,a.rows[0].section]);
+ const r=await q(`SELECT u.id AS student_id,u.full_name,en.grade,en.section,z.id AS result_id,z.score,z.max_score,z.result_source,z.feedback,z.recorded_at FROM users u JOIN enrollments en ON en.student_id=u.id AND en.school_id=u.school_id AND en.academic_year=$3 AND en.status='active' AND en.grade=$4 AND en.section IS NOT DISTINCT FROM $5 LEFT JOIN assessment_results z ON z.assessment_id=$1 AND z.student_id=u.id AND z.school_id=u.school_id AND z.academic_year=$3 WHERE u.school_id=$2 AND u.role='student' AND u.is_active=true ORDER BY u.full_name`,[req.params.id,req.user.school_id,a.rows[0].academic_year,a.rows[0].grade,a.rows[0].section]);
  res.json({assessment:a.rows[0],students:r.rows});
 });
 app.post('/api/teacher/assessments/:id/paper-results',auth,allow('teacher'),async(req,res)=>{
@@ -159,11 +159,12 @@ app.post('/api/student/assessments/:id/start',auth,allow('student'),async(req,re
  const client=await pool.connect();
  try{
   await client.query('BEGIN');
+  await client.query('SELECT id FROM users WHERE id=$1 FOR UPDATE',[req.user.sub]);
   const a=await client.query(`SELECT a.* FROM assessments a JOIN users u ON u.id=$3 AND u.school_id=a.school_id AND u.role='student' AND u.is_active=true JOIN enrollments en ON en.student_id=u.id AND en.school_id=u.school_id AND en.academic_year=a.academic_year AND en.grade=a.grade AND en.section IS NOT DISTINCT FROM a.section AND en.status='active' JOIN school_academic_year_settings ay ON ay.school_id=a.school_id AND ay.academic_year=a.academic_year WHERE a.id=$1 AND a.school_id=$2 AND a.status='published' AND a.delivery_mode IN ('online','both') AND (a.starts_at IS NULL OR a.starts_at<=now()) AND (a.ends_at IS NULL OR a.ends_at>now()) FOR SHARE OF a,u,en`,[req.params.id,req.user.school_id,req.user.sub]);
   if(!a.rowCount){await client.query('ROLLBACK');return res.status(404).json({error:'assessment_not_available'});}
   const existing=await client.query(`SELECT id,attempt_number,started_at FROM assessment_attempts WHERE assessment_id=$1 AND student_id=$2 AND status='in_progress' ORDER BY attempt_number DESC LIMIT 1 FOR UPDATE`,[req.params.id,req.user.sub]);
   if(existing.rowCount){await client.query('COMMIT');return res.json({attempt:existing.rows[0],resumed:true});}
-  const last=await client.query(`SELECT COALESCE(MAX(attempt_number),0)::int AS n FROM assessment_attempts WHERE assessment_id=$1 AND student_id=$2 FOR UPDATE`,[req.params.id,req.user.sub]);
+  const last=await client.query(`SELECT COALESCE(MAX(attempt_number),0)::int AS n FROM assessment_attempts WHERE assessment_id=$1 AND student_id=$2`,[req.params.id,req.user.sub]);
   const number=last.rows[0].n+1;
   if(number>Number(a.rows[0].max_attempts)){await client.query('ROLLBACK');return res.status(409).json({error:'attempt_limit_reached'});}
   const t=await client.query(`INSERT INTO assessment_attempts(assessment_id,school_id,academic_year,student_id,attempt_number,status) VALUES($1,$2,$3,$4,$5,'in_progress') RETURNING id,attempt_number,started_at,status`,[a.rows[0].id,req.user.school_id,a.rows[0].academic_year,req.user.sub,number]);
