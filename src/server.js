@@ -251,7 +251,7 @@ app.post('/api/teacher/assignments',auth,allow('school_admin'),async(req,res)=>{
     const a=await client.query(`INSERT INTO teacher_assignments(school_id,teacher_id,subject,created_by) VALUES($1,$2,$3,$4) ON CONFLICT(school_id,teacher_id,subject) DO UPDATE SET status='active' RETURNING *`,[req.user.school_id,teacher_id,subject,req.user.sub]);
     for(const g of batch.grades){
      const b=books.rows.find(x=>x.id===g.book_id),gradeLevelId=g.grade_level_id||b.resolved_grade_level_id;
-     await client.query(`INSERT INTO teacher_assignment_grades(assignment_id,grade,grade_level_id,book_id,section,status,academic_year) VALUES($1,$2,$3,$4,$5,'active',$6) ON CONFLICT DO UPDATE SET status='active'`,[a.rows[0].id,g.grade,gradeLevelId,g.book_id,g.section||null,currentYear]);
+     await client.query(`INSERT INTO teacher_assignment_grades(assignment_id,grade,grade_level_id,book_id,section,status,academic_year) VALUES($1,$2,$3,$4,$5,'active',$6) ON CONFLICT (assignment_id,grade_level_id,book_id,(COALESCE(section,'')),academic_year) WHERE grade_level_id IS NOT NULL DO UPDATE SET status='active'`,[a.rows[0].id,g.grade,gradeLevelId,g.book_id,g.section||null,currentYear]);
      await client.query(`INSERT INTO teacher_book_assignments(school_id,teacher_id,book_id,grade) VALUES($1,$2,$3,$4) ON CONFLICT(school_id,teacher_id,book_id,grade) DO NOTHING`,[req.user.school_id,teacher_id,g.book_id,g.grade]);
     }
     saved.push({assignment:a.rows[0],subject,grades:batch.grades});
