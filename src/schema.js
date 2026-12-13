@@ -698,3 +698,27 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_assignment_grade_legacy_book_section_year
 CREATE INDEX IF NOT EXISTS idx_assignment_grade_level_year_scope
  ON teacher_assignment_grades(assignment_id,grade_level_id,academic_year,status)
  WHERE grade_level_id IS NOT NULL;
+CREATE OR REPLACE FUNCTION validate_assignment_grade_level_scope()
+RETURNS trigger LANGUAGE plpgsql AS $
+DECLARE assignment_school uuid; book_level uuid; level_name text; level_school uuid;
+BEGIN
+ IF NEW.grade_level_id IS NULL THEN RETURN NEW; END IF;
+ SELECT school_id INTO assignment_school FROM teacher_assignments WHERE id=NEW.assignment_id;
+ SELECT grade_level_id,school_id INTO book_level,level_school FROM books WHERE id=NEW.book_id;
+ SELECT name INTO level_name FROM school_grade_levels WHERE id=NEW.grade_level_id AND school_id=assignment_school;
+ IF assignment_school IS NULL OR level_name IS NULL OR level_school IS DISTINCT FROM assignment_school THEN
+  RAISE EXCEPTION 'assignment_grade_level_school_mismatch' USING ERRCODE='23514';
+ END IF;
+ IF lower(trim(level_name))<>lower(trim(NEW.grade)) THEN
+  RAISE EXCEPTION 'assignment_grade_level_name_mismatch' USING ERRCODE='23514';
+ END IF;
+ IF book_level IS NOT NULL AND book_level IS DISTINCT FROM NEW.grade_level_id THEN
+  RAISE EXCEPTION 'assignment_book_grade_level_mismatch' USING ERRCODE='23514';
+ END IF;
+ RETURN NEW;
+END $;
+DROP TRIGGER IF EXISTS trg_validate_assignment_grade_level_scope ON teacher_assignment_grades;
+CREATE TRIGGER trg_validate_assignment_grade_level_scope
+ BEFORE INSERT OR UPDATE OF assignment_id,grade_level_id,book_id,grade
+ ON teacher_assignment_grades FOR EACH ROW
+ EXECUTE FUNCTION validate_assignment_grade_level_scope();
