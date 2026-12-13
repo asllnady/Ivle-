@@ -331,6 +331,21 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     assert.equal((await request('/api/me', teacherA)).status, 403, 'users cannot access a suspended school');
     await pool.query('UPDATE schools SET status=\'active\' WHERE id=$1', [schoolA]);
 
+    const schoolRecordsBeforeDelete = await pool.query(
+      'SELECT (SELECT COUNT(*)::int FROM users WHERE school_id=$1) AS users, (SELECT COUNT(*)::int FROM books WHERE school_id=$1) AS books, (SELECT COUNT(*)::int FROM teacher_lesson_sessions WHERE school_id=$1) AS lessons',
+      [schoolA]
+    );
+    const schoolDeleteAttempt = await pool.query('DELETE FROM schools WHERE id=$1', [schoolA]).catch(error => error);
+    assert.equal(schoolDeleteAttempt.code, '23514', 'hard deletion of a school is forbidden; suspension is the supported action');
+    const schoolStillExists = await pool.query('SELECT id,status FROM schools WHERE id=$1', [schoolA]);
+    assert.equal(schoolStillExists.rowCount, 1, 'school remains after blocked hard-delete');
+    const schoolRecordsAfterDelete = await pool.query(
+      'SELECT (SELECT COUNT(*)::int FROM users WHERE school_id=$1) AS users, (SELECT COUNT(*)::int FROM books WHERE school_id=$1) AS books, (SELECT COUNT(*)::int FROM teacher_lesson_sessions WHERE school_id=$1) AS lessons',
+      [schoolA]
+    );
+    assert.deepEqual(schoolRecordsAfterDelete.rows, schoolRecordsBeforeDelete.rows,
+      'school hard-delete attempt preserves tenant users, books, and lessons');
+
     const homeworkA = await request('/api/teacher/lessons/' + lessonA + '/homework', teacherA, 'POST', {
       title: 'Section A homework', instructions: 'Answer the question', status: 'published',
       questions: [{ question_text: 'What is 2 + 2?', question_type: 'text' }]
