@@ -358,6 +358,32 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     assert.equal(historicalAssessmentReport.data.students.find(x => x.student_id === studentA.id).score, '82.00',
       'historical score remains linked to the completed enrollment year after student promotion');
 
+    const extraHistoricalMonthly = (await pool.query(
+      "INSERT INTO assessments(school_id,academic_year,teacher_id,assignment_id,book_id,grade,section,assessment_type,title,delivery_mode,max_score,status) VALUES($1,'2026-2027',$2,$3,$4,'Grade 6','A','monthly','Historical monthly test','paper',20,'closed') RETURNING id",
+      [schoolA, teacherA.id, assignmentA, bookA]
+    )).rows[0].id;
+    await pool.query(
+      "INSERT INTO assessment_results(assessment_id,school_id,academic_year,student_id,result_source,score,max_score,recorded_by,feedback) VALUES($1,$2,'2026-2027',$3,'paper',16,20,$4,'Historical monthly result')",
+      [extraHistoricalMonthly, schoolA, studentA.id, schoolAdminA.id]
+    );
+    const annualReport = await request('/api/admin/annual-grade-report?academic_year=2026-2027&grade=Grade%206&section=A', schoolAdminA);
+    assert.equal(annualReport.status, 200, 'school admin can open the annual grade report for a selected historical year and class');
+    const annualStudentBook = annualReport.data.rows.find(x => x.student_id === studentA.id && x.book_id === bookA);
+    assert.ok(annualStudentBook, 'annual report groups student results by course');
+    assert.equal(annualStudentBook.monthly_exam_count, 1);
+    assert.equal(annualStudentBook.monthly_recorded_count, 1);
+    assert.equal(annualStudentBook.monthly_score, '16.00');
+    assert.equal(annualStudentBook.monthly_max_score, '20.00');
+    assert.equal(annualStudentBook.final_exam_count, 1);
+    assert.equal(annualStudentBook.final_score, '82.00');
+    assert.equal(annualStudentBook.result_status, 'complete');
+    assert.equal((await request('/api/admin/annual-grade-report?academic_year=20xx-2027', schoolAdminA)).status, 400,
+      'annual report rejects an invalid academic year');
+    assert.equal((await request('/api/admin/annual-grade-report', teacherA)).status, 403,
+      'teachers cannot access the school annual grade report');
+    assert.equal((await request('/api/admin/annual-grade-report?academic_year=2026-2027', schoolAdminB)).data.rows.length, 0,
+      'annual grade report is isolated by school');
+
     // Teacher grading and paper-score entry are restricted to the teacher who
     // owns the assessment; student and unrelated teacher roles cannot write.
     const unrelatedTeacherA = await addUser(schoolA, 'Unrelated Teacher A ' + randomUUID(), 'teacher');
