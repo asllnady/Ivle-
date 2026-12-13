@@ -309,6 +309,53 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
       );
     }
 
+    // School-admin assessment report routes are scoped by school and retain the
+    // student's result against the enrollment year in which the assessment ran.
+    const reportGradeLink = (await pool.query(
+      "INSERT INTO teacher_assignment_grades(assignment_id,grade,section,book_id,status,academic_year) VALUES($1,'Grade 6','A',$2,'active','2027-2028') RETURNING id",
+      [assignmentA, bookA]
+    )).rows[0].id;
+    const reportAssessment = (await pool.query(
+      "INSERT INTO assessments(school_id,academic_year,teacher_id,assignment_id,book_id,grade,section,assessment_type,title,delivery_mode,max_score,status) VALUES($1,'2027-2028',$2,$3,$4,'Grade 6','A','monthly','Admin report current-year test','paper',20,'published') RETURNING id",
+      [schoolA, teacherA.id, assignmentA, bookA]
+    )).rows[0].id;
+    const historicalReportAssessment = (await pool.query(
+      "INSERT INTO assessments(school_id,academic_year,teacher_id,assignment_id,book_id,grade,section,assessment_type,title,delivery_mode,max_score,status) VALUES($1,'2026-2027',$2,$3,$4,'Grade 6','A','final','Admin report historical test','paper',100,'closed') RETURNING id",
+      [schoolA, teacherA.id, assignmentA, bookA]
+    )).rows[0].id;
+    await pool.query(
+      "INSERT INTO assessment_results(assessment_id,school_id,academic_year,student_id,result_source,score,max_score,recorded_by,feedback) VALUES($1,$2,'2027-2028',$3,'paper',17,20,$4,'Current-year paper result')",
+      [reportAssessment, schoolA, studentA.id, schoolAdminA.id]
+    );
+    await pool.query(
+      "INSERT INTO assessment_results(assessment_id,school_id,academic_year,student_id,result_source,score,max_score,recorded_by,feedback) VALUES($1,$2,'2026-2027',$3,'paper',82,100,$4,'Historical paper result')",
+      [historicalReportAssessment, schoolA, studentA.id, schoolAdminA.id]
+    );
+    const adminAssessments = await request('/api/admin/assessments?academic_year=2027-2028&assessment_type=monthly', schoolAdminA);
+    assert.equal(adminAssessments.status, 200, 'school admin can list assessments for a selected school year and type');
+    assert.ok(adminAssessments.data.some(x => x.id === reportAssessment), 'assessment list includes matching current-year assessment');
+    assert.equal(adminAssessments.data.some(x => x.id === historicalReportAssessment), false, 'assessment list excludes other academic years');
+    assert.equal((await request('/api/admin/assessments?academic_year=2026-2027', schoolAdminA)).data.some(x => x.id === historicalReportAssessment), true,
+      'school admin can explicitly review historical-year assessments');
+    assert.equal((await request('/api/admin/assessments?academic_year=20xx-2027', schoolAdminA)).status, 400,
+      'invalid academic-year filters are rejected');
+    assert.equal((await request('/api/admin/assessments', teacherA)).status, 403,
+      'teachers cannot access school-admin assessment overview');
+    assert.equal((await request('/api/admin/assessments', schoolAdminB)).data.some(x => x.id === reportAssessment), false,
+      'another school admin cannot see assessments from this school');
+    const adminAssessmentReport = await request('/api/admin/assessments/' + reportAssessment + '/report', schoolAdminA);
+    assert.equal(adminAssessmentReport.status, 200, 'school admin can open a result report in their own school');
+    const studentPaperResult = adminAssessmentReport.data.students.find(x => x.student_id === studentA.id);
+    assert.equal(studentPaperResult.score, '17.00', 'report includes the paper score for the assessment year');
+    assert.equal(studentPaperResult.result_source, 'paper');
+    assert.equal(studentPaperResult.feedback, 'Current-year paper result');
+    assert.equal((await request('/api/admin/assessments/' + reportAssessment + '/report', schoolAdminB)).status, 404,
+      'a different school cannot open another school assessment report');
+    const historicalAssessmentReport = await request('/api/admin/assessments/' + historicalReportAssessment + '/report', schoolAdminA);
+    assert.equal(historicalAssessmentReport.status, 200, 'historical assessment report remains accessible to its school');
+    assert.equal(historicalAssessmentReport.data.students.find(x => x.student_id === studentA.id).score, '82.00',
+      'historical score remains linked to the completed enrollment year after student promotion');
+
     const historicalBook = (await pool.query(
       'INSERT INTO books(school_id,title,subject,grade,created_by) VALUES($1,$2,$3,$4,$5) RETURNING id',
       [schoolA, 'Historical assigned book ' + randomUUID(), 'Mathematics', 'Grade 6', schoolAdminA.id]
