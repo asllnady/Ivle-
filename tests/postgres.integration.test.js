@@ -235,7 +235,7 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     assert.equal(csvImport.data.created_count, 1, 'valid CSV row is committed');
     assert.equal(csvImport.data.failed_count, 1, 'failed CSV row is reported');
     assert.equal((await pool.query('SELECT id FROM users WHERE login_id=$1', [csvGoodLogin])).rowCount, 1);
-    const csvEnrollmentYear = await pool.query('SELECT academic_year FROM enrollments WHERE login_id IS NULL AND student_id=(SELECT id FROM users WHERE login_id=$1)', [csvGoodLogin]);
+    const csvEnrollmentYear = await pool.query('SELECT e.academic_year FROM enrollments e JOIN users u ON u.id=e.student_id WHERE u.login_id=$1', [csvGoodLogin]);
     assert.equal(csvEnrollmentYear.rows[0]?.academic_year, '2027-2028', 'CSV import always uses the school current academic year, ignoring a supplied year');
     assert.equal((await pool.query('SELECT id FROM users WHERE login_id=$1', [csvBadLogin])).rowCount, 0,
       'failed CSV enrollment must roll back its student account');
