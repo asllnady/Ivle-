@@ -382,9 +382,22 @@ CREATE TABLE IF NOT EXISTS school_grade_levels (
  name text NOT NULL,
  position integer NOT NULL DEFAULT 0,
  is_active boolean NOT NULL DEFAULT true,
- UNIQUE(school_id,name),
  FOREIGN KEY(stage_id,school_id) REFERENCES school_academic_stages(id,school_id) ON DELETE RESTRICT
 );
+-- Grade labels may repeat across stages, but remain unique within each stage.
+DO $
+DECLARE old_constraint record;
+BEGIN
+ FOR old_constraint IN
+  SELECT conname FROM pg_constraint
+  WHERE conrelid='school_grade_levels'::regclass
+    AND contype='u'
+    AND pg_get_constraintdef(oid)='UNIQUE (school_id, name)'
+ LOOP
+  EXECUTE format('ALTER TABLE school_grade_levels DROP CONSTRAINT %I',old_constraint.conname);
+ END LOOP;
+END $;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_school_grade_levels_stage_name ON school_grade_levels(stage_id,name);
 CREATE INDEX IF NOT EXISTS idx_school_grade_levels_order ON school_grade_levels(school_id,is_active,stage_id,position);
 -- One current academic year per school; preserve old assignments and lessons by year.
 INSERT INTO school_academic_year_settings(school_id,academic_year)
