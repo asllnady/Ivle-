@@ -220,6 +220,7 @@ ALTER TABLE teacher_assignment_grades DROP CONSTRAINT IF EXISTS teacher_assignme
 CREATE UNIQUE INDEX IF NOT EXISTS uq_assignment_grade_book_section
  ON teacher_assignment_grades(assignment_id,grade,book_id,COALESCE(section,''));
 CREATE INDEX IF NOT EXISTS idx_books_school_subject_grade ON books(school_id,subject,grade);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_books_id_school ON books(id,school_id);
 -- Additive security hardening for teacher-to-class assignments.
 -- Existing rows are preserved; the NOT VALID foreign key checks new writes
 -- while allowing a later data audit before full validation.
