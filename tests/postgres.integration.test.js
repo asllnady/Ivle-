@@ -100,6 +100,19 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     const promotionRoster = await request('/api/admin/students/promotion-roster?academic_year=2026-2027', schoolAdminA);
     assert.equal(promotionRoster.status, 200, 'school admin can view the current-year promotion roster');
     assert.ok(promotionRoster.data.some(x => x.id === newStudent.data.id));
+    const savedStructure = await request('/api/admin/academic-structure', schoolAdminA, 'PUT', { stages: [
+      { name: 'Primary', grades: ['Grade 7'] },
+      { name: 'Middle', grades: ['Grade 8', 'Grade 9'] }
+    ] });
+    assert.equal(savedStructure.status, 200, 'school admin can configure the school academic structure');
+    assert.deepEqual(savedStructure.data.stages.map(s => [s.name, s.grades.map(g => g.name)]), [
+      ['Primary', ['Grade 7']], ['Middle', ['Grade 8', 'Grade 9']]
+    ]);
+    const foreignStructure = await request('/api/admin/academic-structure', schoolAdminOther);
+    assert.equal(foreignStructure.status, 200);
+    assert.deepEqual(foreignStructure.data.stages, [], 'each school has an independent academic structure');
+    const teacherStructure = await request('/api/admin/academic-structure', teacherA, 'PUT', { stages: [{ name: 'Not Allowed', grades: ['Grade 1'] }] });
+    assert.equal(teacherStructure.status, 403, 'teachers cannot change school academic structure');
     const foreignPromotionStudent = await addUser(schoolB, 'Foreign Promotion Student ' + randomUUID(), 'student', 'Grade 9', 'Z');
     await pool.query(
       'INSERT INTO enrollments(school_id,student_id,grade,section,academic_year,status) VALUES($1,$2,$3,$4,$5,$6)',
@@ -125,6 +138,12 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     assert.equal(promotedMe.status, 200);
     assert.equal(promotedMe.data.grade, 'Grade 8', 'existing student sessions receive the newly approved grade');
     assert.equal(promotedMe.data.section, 'D', 'existing student sessions receive the newly approved section');
+    await pool.query("INSERT INTO enrollments(school_id,student_id,grade,section,academic_year,status) VALUES($1,$2,'Grade 6','B','2026-2027','active')", [schoolA, studentB.id]);
+    const unconfiguredGradePromotion = await request('/api/admin/students/promote', schoolAdminA, 'POST', {
+      from_academic_year: '2026-2027', to_academic_year: '2027-2028',
+      decisions: [{ student_id: studentB.id, grade: 'Grade 99', section: 'B' }]
+    });
+    assert.equal(unconfiguredGradePromotion.status, 400, 'promotion cannot target a grade not configured by the school');
     const duplicatePromotion = await request('/api/admin/students/promote', schoolAdminA, 'POST', {
       from_academic_year: '2026-2027', to_academic_year: '2027-2028',
       decisions: [{ student_id: newStudent.data.id, grade: 'Grade 8', section: 'D' }]
