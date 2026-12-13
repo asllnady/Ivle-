@@ -306,6 +306,14 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
       'school admin cannot reactivate an assignment from a previous academic year');
     assert.equal((await pool.query('SELECT status FROM teacher_assignment_grades WHERE id=$1', [historicalGradeLink])).rows[0].status, 'inactive',
       'historical assignment remains preserved and inactive after attempted reactivation');
+    const historicalActiveGradeLink = (await pool.query(
+      "INSERT INTO teacher_assignment_grades(assignment_id,grade,section,book_id,status,academic_year) VALUES($1,'Grade 6','I',$2,'active','2026-2027') RETURNING id",
+      [assignmentA, historicalBook]
+    )).rows[0].id;
+    assert.equal((await request('/api/teacher/assignments/' + assignmentA + '/grades/' + historicalActiveGradeLink, schoolAdminA, 'DELETE')).status, 404,
+      'school admin cannot deactivate an assignment from a previous academic year');
+    assert.equal((await pool.query('SELECT status FROM teacher_assignment_grades WHERE id=$1', [historicalActiveGradeLink])).rows[0].status, 'active',
+      'historical active assignment remains unchanged after attempted deactivation');
     const changeHistoricalBook = await request('/api/books/' + historicalBook, schoolAdminA, 'PUT', {
       title: 'Historical assigned book', subject: 'Science', grade: 'Grade 7'
     });
