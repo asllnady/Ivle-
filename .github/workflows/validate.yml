@@ -3,7 +3,7 @@ on:
   pull_request:
     branches: [main]
   push:
-    branches: [feature/teacher-classroom-whiteboard]
+    branches: [feature/teacher-classroom-whiteboard, feature/teacher-assignment-security]
 permissions:
   contents: read
 jobs:
