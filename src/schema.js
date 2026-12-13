@@ -1,6 +1,7 @@
 export const schema = `
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 CREATE TABLE IF NOT EXISTS schools (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), name text NOT NULL, status text NOT NULL DEFAULT 'active' CHECK(status IN ('active','suspended')), created_at timestamptz NOT NULL DEFAULT now());
+CREATE TABLE IF NOT EXISTS school_academic_year_settings (school_id uuid PRIMARY KEY REFERENCES schools(id) ON DELETE CASCADE, academic_year text NOT NULL, updated_by uuid REFERENCES users(id) ON DELETE SET NULL, updated_at timestamptz NOT NULL DEFAULT now());
 
 -- Schools are suspended rather than hard-deleted so all tenant records remain auditable.
 CREATE OR REPLACE FUNCTION prevent_school_hard_delete()
@@ -371,5 +372,17 @@ CREATE TABLE IF NOT EXISTS school_grade_levels (
  FOREIGN KEY(stage_id,school_id) REFERENCES school_academic_stages(id,school_id) ON DELETE RESTRICT
 );
 CREATE INDEX IF NOT EXISTS idx_school_grade_levels_order ON school_grade_levels(school_id,is_active,stage_id,position);
+-- One current academic year per school; preserve old assignments and lessons by year.
+INSERT INTO school_academic_year_settings(school_id,academic_year)
+SELECT sc.id,COALESCE((SELECT e.academic_year FROM enrollments e WHERE e.school_id=sc.id AND e.status='active' ORDER BY e.academic_year DESC LIMIT 1),'2026-2027') FROM schools sc ON CONFLICT(school_id) DO NOTHING;
+ALTER TABLE teacher_assignment_grades ADD COLUMN IF NOT EXISTS academic_year text NOT NULL DEFAULT '2026-2027';
+UPDATE teacher_assignment_grades ag SET academic_year=COALESCE((SELECT st.academic_year FROM teacher_assignments ta JOIN school_academic_year_settings st ON st.school_id=ta.school_id WHERE ta.id=ag.assignment_id),'2026-2027');
+ALTER TABLE teacher_lesson_sessions ADD COLUMN IF NOT EXISTS academic_year text NOT NULL DEFAULT '2026-2027';
+UPDATE teacher_lesson_sessions s SET academic_year=COALESCE((SELECT ag.academic_year FROM teacher_assignment_grades ag WHERE ag.assignment_id=s.assignment_id AND ag.book_id=s.book_id AND ag.grade=s.grade AND ag.section IS NOT DISTINCT FROM s.section ORDER BY ag.created_at DESC LIMIT 1),(SELECT st.academic_year FROM school_academic_year_settings st WHERE st.school_id=s.school_id),'2026-2027');
+DROP INDEX IF EXISTS uq_assignment_grade_book_section;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_assignment_grade_book_section_year ON teacher_assignment_grades(assignment_id,grade,book_id,COALESCE(section,''),academic_year);
+CREATE INDEX IF NOT EXISTS idx_assignment_grade_year_scope ON teacher_assignment_grades(assignment_id,academic_year,status,grade,section);
+CREATE INDEX IF NOT EXISTS idx_sessions_year_scope ON teacher_lesson_sessions(school_id,academic_year,grade,section,status);
+
 
 `;
