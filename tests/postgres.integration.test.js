@@ -558,6 +558,11 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     });
     assert.equal(oneAttemptSubmit.status, 201, 'student can submit a valid attempt');
     assert.equal(oneAttemptSubmit.data.result.score, '10.00', 'objective answers are scored on the server');
+    const objectiveApprovalState = await pool.query('SELECT teacher_approved FROM assessment_results WHERE assessment_id=$1 AND student_id=$2',[oneAttemptAssessment,studentA.id]);
+    assert.equal(objectiveApprovalState.rows[0].teacher_approved,false,'automatic objective grading remains pending until teacher approval');
+    const autoApproved = await request('/api/teacher/assessments/' + oneAttemptAssessment + '/results/' + studentA.id + '/approve', teacherA, 'POST');
+    assert.equal(autoApproved.status,200,'teacher can approve an automatically graded objective result');
+    assert.equal(autoApproved.data.teacher_approved,true);
     const exceededAttempts = await request('/api/student/assessments/' + oneAttemptAssessment + '/start', studentA, 'POST', {});
     assert.equal(exceededAttempts.status, 409, 'student cannot exceed the configured maximum attempt count');
 
