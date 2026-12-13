@@ -123,13 +123,34 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     const currentYearSetting = await request('/api/admin/academic-year', schoolAdminA);
     assert.equal(currentYearSetting.status, 200);
     assert.equal(currentYearSetting.data.academic_year, '2026-2027');
-    const promotion = await request('/api/admin/students/promote', schoolAdminA, 'POST', {
+    const repeatStudent = await request('/api/users', schoolAdminA, 'POST', {
+      full_name: 'Repeating Student ' + randomUUID(), login_id: 'repeat-' + randomUUID(),
+      role: 'student', grade: 'Grade 7', section: 'C'
+    });
+    assert.equal(repeatStudent.status, 201);
+    const partialPromotion = await request('/api/admin/students/promote', schoolAdminA, 'POST', {
       from_academic_year: '2026-2027', to_academic_year: '2027-2028',
       decisions: [{ student_id: newStudent.data.id, grade: 'Grade 8', section: 'D' }]
     });
-    assert.equal(promotion.status, 200, 'school admin can promote a student into the next academic year');
-    assert.equal(promotion.data.promoted_count, 1);
-    assert.equal(promotion.data.current_academic_year, '2027-2028', 'school year advances automatically when all active enrollments are moved');
+    assert.equal(partialPromotion.status, 409, 'school year transition rejects a partial student roster');
+    assert.equal(partialPromotion.data.error, 'all_students_must_be_processed');
+    const rolledBackPartial = await pool.query("SELECT academic_year,status FROM enrollments WHERE student_id=$1 ORDER BY academic_year", [newStudent.data.id]);
+    assert.deepEqual(rolledBackPartial.rows.map(x => [x.academic_year,x.status]), [['2026-2027','active']],
+      'a rejected partial transition rolls back all enrollment changes');
+    const promotion = await request('/api/admin/students/promote', schoolAdminA, 'POST', {
+      from_academic_year: '2026-2027', to_academic_year: '2027-2028',
+      decisions: [
+        { student_id: newStudent.data.id, grade: 'Grade 8', section: 'D' },
+        { student_id: repeatStudent.data.id, grade: 'Grade 7', section: 'C' }
+      ]
+    });
+    assert.equal(promotion.status, 200, 'school admin can transition the complete student roster into the next academic year');
+    assert.equal(promotion.data.promoted_count, 2);
+    assert.equal(promotion.data.current_academic_year, '2027-2028', 'school year advances after every active student receives a new-year enrollment');
+    const repeatEnrollment = await pool.query("SELECT grade,academic_year,status FROM enrollments WHERE student_id=$1 ORDER BY academic_year", [repeatStudent.data.id]);
+    assert.deepEqual(repeatEnrollment.rows.map(x => [x.grade,x.academic_year,x.status]), [
+      ['Grade 7','2026-2027','completed'], ['Grade 7','2027-2028','active']
+    ], 'a student who repeats a grade still receives a new enrollment for the next academic year');
     const autoYearStudent = await request('/api/users', schoolAdminA, 'POST', {
       full_name: 'Current Year Student', login_id: 'current-year-' + randomUUID(),
       role: 'student', grade: 'Grade 8', section: 'E'
