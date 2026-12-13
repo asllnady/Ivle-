@@ -440,8 +440,9 @@ WITH unique_assignment_grades AS (
  WHERE ag.grade_level_id IS NULL GROUP BY ta.school_id,lower(trim(ag.grade)) HAVING count(DISTINCT g.id)=1
 )
 UPDATE teacher_assignment_grades ag SET grade_level_id=u.grade_level_id
-FROM teacher_assignments ta JOIN unique_assignment_grades u ON u.school_id=ta.school_id AND u.grade_key=lower(trim(ag.grade))
-WHERE ta.id=ag.assignment_id AND ag.grade_level_id IS NULL;
+FROM teacher_assignments ta, unique_assignment_grades u
+WHERE ta.id=ag.assignment_id AND u.school_id=ta.school_id
+ AND u.grade_key=lower(trim(ag.grade)) AND ag.grade_level_id IS NULL;
 -- Propagate only already-resolved assignment identity to dependent historical records.
 UPDATE teacher_lesson_sessions s SET grade_level_id=ag.grade_level_id
 FROM teacher_assignment_grades ag
