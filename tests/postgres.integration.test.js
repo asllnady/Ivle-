@@ -432,6 +432,26 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
       'teachers cannot access the school annual grade report');
     assert.equal((await request('/api/admin/annual-grade-report?academic_year=2026-2027', schoolAdminB)).data.rows.length, 0,
       'annual grade report is isolated by school');
+    const excelResponse = await fetch(base + '/api/admin/export/students.xlsx?academic_year=2026-2027&grade=Grade%206&section=A', {
+      headers: { authorization: 'Bearer ' + token(schoolAdminA) }
+    });
+    assert.equal(excelResponse.status, 200, 'school admin can download the Excel workbook');
+    assert.match(excelResponse.headers.get('content-type') || '', /spreadsheetml\.sheet/, 'export uses the XLSX content type');
+    assert.match(excelResponse.headers.get('content-disposition') || '', /\.xlsx/, 'export is named as an Excel workbook');
+    const excelBytes = Buffer.from(await excelResponse.arrayBuffer());
+    assert.equal(excelBytes.subarray(0, 4).toString('hex'), '504b0304', 'export is a valid ZIP-based XLSX package');
+    assert.ok(excelBytes.includes(Buffer.from(studentA.full_name)), 'workbook contains the selected school student');
+    assert.equal((await request('/api/admin/export/students.xlsx?academic_year=20xx-2027', schoolAdminA)).status, 400,
+      'Excel export rejects an invalid academic year');
+    assert.equal((await request('/api/admin/export/students.xlsx?academic_year=2026-2027', teacherA)).status, 403,
+      'teachers cannot download student and grade exports');
+    const otherSchoolExcel = await fetch(base + '/api/admin/export/students.xlsx?academic_year=2026-2027', {
+      headers: { authorization: 'Bearer ' + token(schoolAdminB) }
+    });
+    assert.equal(otherSchoolExcel.status, 200);
+    const otherSchoolBytes = Buffer.from(await otherSchoolExcel.arrayBuffer());
+    assert.equal(otherSchoolBytes.includes(Buffer.from(studentA.full_name)), false,
+      'Excel export never includes students from another school');
 
     // Teacher grading and paper-score entry are restricted to the teacher who
     // owns the assessment; student and unrelated teacher roles cannot write.
