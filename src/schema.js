@@ -695,7 +695,7 @@ CREATE INDEX IF NOT EXISTS idx_assignment_grade_level_year_scope
  ON teacher_assignment_grades(assignment_id,grade_level_id,academic_year,status)
  WHERE grade_level_id IS NOT NULL;
 CREATE OR REPLACE FUNCTION validate_assignment_grade_level_scope()
-RETURNS trigger LANGUAGE plpgsql AS $
+RETURNS trigger LANGUAGE plpgsql AS $grade_level_scope$
 DECLARE assignment_school uuid; book_level uuid; level_name text; level_school uuid;
 BEGIN
  IF NEW.grade_level_id IS NULL THEN RETURN NEW; END IF;
@@ -712,7 +712,7 @@ BEGIN
   RAISE EXCEPTION 'assignment_book_grade_level_mismatch' USING ERRCODE='23514';
  END IF;
  RETURN NEW;
-END $;
+END $grade_level_scope$;
 DROP TRIGGER IF EXISTS trg_validate_assignment_grade_level_scope ON teacher_assignment_grades;
 CREATE TRIGGER trg_validate_assignment_grade_level_scope
  BEFORE INSERT OR UPDATE OF assignment_id,grade_level_id,book_id,grade
