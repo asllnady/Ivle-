@@ -130,6 +130,16 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     assert.equal(promotion.status, 200, 'school admin can promote a student into the next academic year');
     assert.equal(promotion.data.promoted_count, 1);
     assert.equal(promotion.data.current_academic_year, '2027-2028', 'school year advances automatically when all active enrollments are moved');
+    const autoYearStudent = await request('/api/users', schoolAdminA, 'POST', {
+      full_name: 'Current Year Student', login_id: 'current-year-' + randomUUID(),
+      role: 'student', grade: 'Grade 8', section: 'E'
+    });
+    assert.equal(autoYearStudent.status, 201);
+    const autoYearEnrollment = await pool.query('SELECT academic_year,stage_name FROM enrollments WHERE student_id=$1', [autoYearStudent.data.id]);
+    assert.deepEqual([autoYearEnrollment.rows[0].academic_year,autoYearEnrollment.rows[0].stage_name], ['2027-2028','Middle'],
+      'new student accounts inherit the school current year and stage');
+    const prematureYearChange = await request('/api/admin/academic-year', schoolAdminA, 'PUT', { academic_year: '2028-2029' });
+    assert.equal(prematureYearChange.status, 409, 'school year cannot advance while active students remain in the current year');
     const promotionHistory = await pool.query(
       'SELECT grade,section,academic_year,status FROM enrollments WHERE student_id=$1 ORDER BY academic_year',
       [newStudent.data.id]
