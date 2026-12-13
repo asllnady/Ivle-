@@ -219,9 +219,25 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
       answers: [{ question_id: detailA.data.questions[0].id, answer_text: '4' }]
     });
     assert.equal(submitted.status, 201);
+    const wrongSectionSubmission = (await pool.query(
+      "INSERT INTO homework_submissions(homework_id,school_id,student_id,status) VALUES($1,$2,$3,'submitted') RETURNING id",
+      [homeworkA.data.homework.id, schoolA, studentB.id]
+    )).rows[0].id;
+    const foreignSchoolSubmission = (await pool.query(
+      "INSERT INTO homework_submissions(homework_id,school_id,student_id,status) VALUES($1,$2,$3,'submitted') RETURNING id",
+      [homeworkA.data.homework.id, schoolA, studentC.id]
+    )).rows[0].id;
+
     const submissions = await request('/api/teacher/homework/' + homeworkA.data.homework.id + '/submissions', teacherA);
     assert.equal(submissions.status, 200);
-    assert.equal(submissions.data.length, 1);
+    assert.equal(submissions.data.length, 1, 'teacher sees only submissions from active students in the homework exact section');
+    assert.equal(submissions.data[0].student_id, studentA.id);
+    assert.equal((await request('/api/teacher/homework/submissions/' + wrongSectionSubmission + '/review', teacherA, 'POST', {
+      score: 90, feedback: 'Wrong section must be blocked'
+    })).status, 404, 'teacher cannot grade a submission from another section');
+    assert.equal((await request('/api/teacher/homework/submissions/' + foreignSchoolSubmission + '/review', teacherA, 'POST', {
+      score: 90, feedback: 'Foreign school must be blocked'
+    })).status, 404, 'teacher cannot grade a submission linked to a student from another school');
     const reviewed = await request('/api/teacher/homework/submissions/' + submissions.data[0].submission_id + '/review', teacherA, 'POST', {
       score: 100, feedback: 'Correct'
     });
