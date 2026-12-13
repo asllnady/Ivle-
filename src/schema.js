@@ -17,6 +17,18 @@ CREATE TRIGGER trg_prevent_school_hard_delete
 
 CREATE TABLE IF NOT EXISTS users (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), school_id uuid REFERENCES schools(id) ON DELETE CASCADE, full_name text NOT NULL, login_id text NOT NULL UNIQUE, password_hash text NOT NULL, role text NOT NULL CHECK(role IN ('super_admin','school_admin','teacher','student')), must_change_password boolean NOT NULL DEFAULT true, is_active boolean NOT NULL DEFAULT true, grade text, section text, created_at timestamptz NOT NULL DEFAULT now(), CHECK ((role='super_admin' AND school_id IS NULL) OR (role<>'super_admin' AND school_id IS NOT NULL)));
 CREATE INDEX IF NOT EXISTS idx_users_school_role ON users(school_id, role);
+-- User accounts are deactivated, never hard-deleted, to preserve enrollments and academic history.
+CREATE OR REPLACE FUNCTION prevent_user_hard_delete()
+RETURNS trigger LANGUAGE plpgsql AS $
+BEGIN
+ RAISE EXCEPTION 'user_hard_delete_forbidden: deactivate the account instead'
+  USING ERRCODE = '23514';
+END;
+$;
+DROP TRIGGER IF EXISTS trg_prevent_user_hard_delete ON users;
+CREATE TRIGGER trg_prevent_user_hard_delete
+ BEFORE DELETE ON users
+ FOR EACH ROW EXECUTE FUNCTION prevent_user_hard_delete();
 CREATE TABLE IF NOT EXISTS school_academic_year_settings (school_id uuid PRIMARY KEY REFERENCES schools(id) ON DELETE CASCADE, academic_year text NOT NULL, updated_by uuid REFERENCES users(id) ON DELETE SET NULL, updated_at timestamptz NOT NULL DEFAULT now());
 CREATE TABLE IF NOT EXISTS enrollments (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), school_id uuid NOT NULL REFERENCES schools(id) ON DELETE CASCADE, student_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE, grade text NOT NULL, section text, academic_year text NOT NULL, status text NOT NULL DEFAULT 'active', stage_name text, UNIQUE(school_id,student_id,academic_year));
 ALTER TABLE enrollments ADD COLUMN IF NOT EXISTS stage_name text;
