@@ -25,15 +25,15 @@ loadAcademicStructure().catch(showError);const loadPromotionRoster=async()=>{try
 <button>إنشاء المدرسة وحساب المدير</button>
 </form></section><p class="muted">تدير الإدارة العامة حسابات المدارس وحالة المنصة، بينما تدير كل مدرسة مناهجها وطلابها ومعلميها بشكل مستقل.</p><div id="schoolTicket"></div><section class="panel"><h3>المدارس المسجلة</h3><div id="schoolsList" class="list">جارٍ تحميل المدارس...</div></section>';const schoolNameInput=$('#school').querySelector('[name="name"]'),stageInput=$('#schoolAcademicStages');
 schoolNameInput.addEventListener('input',()=>{
- const isGhorfati=schoolNameInput.value.trim().replace(/\\s+/g,'')==='غرفتي';
- if(isGhorfati){stageInput.value='المرحلة الأساسية | الأول, الثاني, الثالث, الرابع, الخامس, السادس\\nالمرحلة الإعدادية | الأول, الثاني, الثالث\\nالمرحلة الثانوية | الأول, الثاني, الثالث';stageInput.disabled=true;}
+ const isGhorfati=schoolNameInput.value.trim().replace(/\s+/g,'')==='غرفتي';
+ if(isGhorfati){stageInput.value='المرحلة الأساسية | الأول, الثاني, الثالث, الرابع, الخامس, السادس\nالمرحلة الإعدادية | الأول, الثاني, الثالث\nالمرحلة الثانوية | الأول, الثاني, الثالث';stageInput.disabled=true;}
  else{if(stageInput.disabled)stageInput.value='';stageInput.disabled=false;}
 });
 $('#school').onsubmit=async e=>{
  e.preventDefault();
  try{
   const payload=Object.fromEntries(new FormData(e.target));
-  payload.stages=stageInput.value.split(/\\r?\\n/).map(x=>x.trim()).filter(Boolean).map(line=>{
+  payload.stages=stageInput.value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean).map(line=>{
    const parts=line.split('|');
    if(parts.length!==2)throw new Error('اكتب كل مرحلة بهذا الشكل: اسم المرحلة | الأول, الثاني, الثالث');
    return {name:parts[0].trim(),grades:parts[1].split(',').map(x=>x.trim()).filter(Boolean)};
