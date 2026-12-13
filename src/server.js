@@ -141,7 +141,7 @@ app.patch('/api/schools/:id/status',auth,allow('super_admin'),async(req,res)=>{c
 app.post('/api/schools',auth,allow('super_admin'),async(req,res)=>{
  const {name,admin_full_name,admin_login_id}=req.body||{};
  if(typeof name!=='string'||!name.trim())return res.status(400).json({error:'name_required'});
- const schoolName=name.trim(),isGhorfati=schoolName.replace(/\\s+/g,'')==='غرفتي';
+ const schoolName=name.trim(),isGhorfati=schoolName.replace(/\s+/g,'')==='غرفتي';
  const defaultStages=[
   {name:'المرحلة الأساسية',grades:['الأول','الثاني','الثالث','الرابع','الخامس','السادس']},
   {name:'المرحلة الإعدادية',grades:['الأول','الثاني','الثالث']},
