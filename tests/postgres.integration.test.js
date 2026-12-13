@@ -358,6 +358,68 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     assert.equal(historicalAssessmentReport.data.students.find(x => x.student_id === studentA.id).score, '82.00',
       'historical score remains linked to the completed enrollment year after student promotion');
 
+    // Teacher grading and paper-score entry are restricted to the teacher who
+    // owns the assessment; student and unrelated teacher roles cannot write.
+    const unrelatedTeacherA = await addUser(schoolA, 'Unrelated Teacher A ' + randomUUID(), 'teacher');
+    const deniedPaperByOtherTeacher = await request('/api/teacher/assessments/' + reportAssessment + '/paper-results', unrelatedTeacherA, 'POST', {
+      results: [{ student_id: studentA.id, score: 18, feedback: 'Unauthorized edit' }]
+    });
+    assert.equal(deniedPaperByOtherTeacher.status, 404, 'another teacher in the same school cannot enter paper results for this assessment');
+    const deniedPaperByForeignTeacher = await request('/api/teacher/assessments/' + reportAssessment + '/paper-results', teacherB, 'POST', {
+      results: [{ student_id: studentA.id, score: 18 }]
+    });
+    assert.equal(deniedPaperByForeignTeacher.status, 404, 'a teacher from another school cannot enter paper results');
+    const deniedPaperByStudent = await request('/api/teacher/assessments/' + reportAssessment + '/paper-results', studentA, 'POST', {
+      results: [{ student_id: studentA.id, score: 18 }]
+    });
+    assert.equal(deniedPaperByStudent.status, 403, 'students cannot enter paper results');
+    const savedPaperUpdate = await request('/api/teacher/assessments/' + reportAssessment + '/paper-results', teacherA, 'POST', {
+      results: [{ student_id: studentA.id, score: 19, feedback: 'Verified paper score update' }]
+    });
+    assert.equal(savedPaperUpdate.status, 200, 'the assessment owner can record paper results for an enrolled student');
+    assert.equal(savedPaperUpdate.data.saved[0].score, '19.00');
+    const paperResultAfterUpdate = await pool.query(
+      'SELECT score,recorded_by,feedback FROM assessment_results WHERE assessment_id=$1 AND student_id=$2',
+      [reportAssessment, studentA.id]
+    );
+    assert.deepEqual([paperResultAfterUpdate.rows[0].score, paperResultAfterUpdate.rows[0].recorded_by, paperResultAfterUpdate.rows[0].feedback],
+      ['19.00', teacherA.id, 'Verified paper score update'],
+      'paper result updates are attributed to the authorized teacher');
+
+    const essayAssessment = (await pool.query(
+      "INSERT INTO assessments(school_id,academic_year,teacher_id,assignment_id,book_id,grade,section,assessment_type,title,delivery_mode,max_score,max_attempts,status) VALUES($1,'2027-2028',$2,$3,$4,'Grade 6','A','midterm','Essay grading authorization test','online',10,1,'published') RETURNING id",
+      [schoolA, teacherA.id, assignmentA, bookA]
+    )).rows[0].id;
+    const essayQuestion = (await pool.query(
+      "INSERT INTO assessment_questions(assessment_id,question_text,question_type,options,points,position) VALUES($1,'Explain your answer','essay','[]'::jsonb,10,1) RETURNING id",
+      [essayAssessment]
+    )).rows[0].id;
+    const essayAttempt = (await pool.query(
+      "INSERT INTO assessment_attempts(assessment_id,school_id,academic_year,student_id,attempt_number,status,submitted_at) VALUES($1,$2,'2027-2028',$3,1,'submitted',now()) RETURNING id",
+      [essayAssessment, schoolA, studentA.id]
+    )).rows[0].id;
+    await pool.query(
+      "INSERT INTO assessment_answers(attempt_id,question_id,answer_text) VALUES($1,$2,'My essay answer')",
+      [essayAttempt, essayQuestion]
+    );
+    assert.equal((await request('/api/teacher/assessments/attempts/' + essayAttempt + '/grade', unrelatedTeacherA, 'POST', {
+      score: 8, feedback: 'Unauthorized grading'
+    })).status, 404, 'another teacher cannot grade an attempt they do not own');
+    assert.equal((await request('/api/teacher/assessments/attempts/' + essayAttempt + '/grade', studentA, 'POST', {
+      score: 8, feedback: 'Student grading'
+    })).status, 403, 'students cannot grade assessment attempts');
+    const gradedEssay = await request('/api/teacher/assessments/attempts/' + essayAttempt + '/grade', teacherA, 'POST', {
+      score: 8, feedback: 'Good explanation'
+    });
+    assert.equal(gradedEssay.status, 200, 'the owning teacher can grade a submitted essay attempt');
+    assert.equal(gradedEssay.data.score, '8.00');
+    const essayResult = await pool.query(
+      'SELECT score,result_source,recorded_by FROM assessment_results WHERE assessment_id=$1 AND student_id=$2',
+      [essayAssessment, studentA.id]
+    );
+    assert.deepEqual([essayResult.rows[0].score,essayResult.rows[0].result_source,essayResult.rows[0].recorded_by],
+      ['8.00','online',teacherA.id], 'graded online result is preserved in the assessment results ledger');
+
     // Online assessment security: hide question content before opening, keep
     // answer keys private, bind attempts to their owner, and enforce duration
     // and maximum attempts on the server.
