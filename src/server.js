@@ -20,7 +20,7 @@ const sameSchool=(req,res,next)=>{if(req.user.role==='super_admin'||req.params.s
 app.get('/api/admin/assessments',auth,allow('school_admin'),async(req,res)=>{
  const year=String(req.query.academic_year||'').trim();
  const type=String(req.query.assessment_type||'').trim();
- if(year&&!/^\\d{4}-\\d{4}$/.test(year))return res.status(400).json({error:'invalid_academic_year'});
+ if(year&&!/^\d{4}-\d{4}$/.test(year))return res.status(400).json({error:'invalid_academic_year'});
  if(type&&!['monthly','midterm','final'].includes(type))return res.status(400).json({error:'invalid_assessment_type'});
  const current=await q('SELECT academic_year FROM school_academic_year_settings WHERE school_id=$1',[req.user.school_id]);
  const selectedYear=year||current.rows[0]?.academic_year||'2026-2027';
