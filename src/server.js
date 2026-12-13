@@ -104,7 +104,7 @@ app.post('/api/teacher/assessments',auth,allow('teacher'),async(req,res)=>{
 app.get('/api/teacher/assessments/:id/results',auth,allow('teacher'),async(req,res)=>{
  const a=await q(`SELECT id,grade,section,academic_year,max_score,delivery_mode FROM assessments a JOIN school_academic_year_settings ay ON ay.school_id=a.school_id AND ay.academic_year=a.academic_year WHERE a.id=$1 AND a.school_id=$2 AND a.teacher_id=$3`,[req.params.id,req.user.school_id,req.user.sub]);
  if(!a.rowCount)return res.status(404).json({error:'assessment_not_found'});
- const r=await q(`SELECT u.id AS student_id,u.full_name,en.grade,en.section,z.id AS result_id,z.score,z.max_score,z.result_source,z.feedback,z.recorded_at FROM users u JOIN enrollments en ON en.student_id=u.id AND en.school_id=u.school_id AND en.academic_year=$4 AND en.status='active' AND en.grade=$5 AND en.section IS NOT DISTINCT FROM $6 LEFT JOIN assessment_results z ON z.assessment_id=$1 AND z.student_id=u.id AND z.school_id=u.school_id AND z.academic_year=$4 WHERE u.school_id=$2 AND u.role='student' AND u.is_active=true ORDER BY u.full_name`,[req.params.id,req.user.school_id,req.user.sub,a.rows[0].academic_year,a.rows[0].grade,a.rows[0].section]);
+ const r=await q(`SELECT u.id AS student_id,u.full_name,en.grade,en.section,z.id AS result_id,z.score,z.max_score,z.result_source,z.feedback,z.recorded_at FROM users u JOIN enrollments en ON en.student_id=u.id AND en.school_id=u.school_id AND en.academic_year=$4 AND en.status='active' AND en.grade=$5 AND en.section IS NOT DISTINCT FROM $6 LEFT JOIN assessment_results z ON z.assessment_id=$1 AND z.student_id=u.id AND z.school_id=u.school_id AND z.academic_year=$4 WHERE u.school_id=$2 AND u.role='student' AND u.is_active=true ORDER BY u.full_name`,[req.params.id,req.user.school_id,a.rows[0].academic_year,a.rows[0].grade,a.rows[0].section]);
  res.json({assessment:a.rows[0],students:r.rows});
 });
 app.post('/api/teacher/assessments/:id/paper-results',auth,allow('teacher'),async(req,res)=>{
@@ -155,27 +155,43 @@ app.get('/api/student/assessments/:id',auth,allow('student'),async(req,res)=>{
  const qs=await q(`SELECT id,question_text,question_type,options,points,position FROM assessment_questions WHERE assessment_id=$1 ORDER BY position`,[req.params.id]);
  res.json({...a.rows[0],questions:qs.rows});
 });
-app.post('/api/student/assessments/:id/submit',auth,allow('student'),async(req,res)=>{
- const answers=req.body?.answers;
- if(!Array.isArray(answers)||!answers.length||answers.length>100||answers.some(x=>!x||typeof x.question_id!=='string'||typeof x.answer_text!=='string'||x.answer_text.length>5000)||new Set(answers.map(x=>x.question_id)).size!==answers.length)return res.status(400).json({error:'invalid_assessment_answers'});
+app.post('/api/student/assessments/:id/start',auth,allow('student'),async(req,res)=>{
  const client=await pool.connect();
  try{
   await client.query('BEGIN');
-  const a=await client.query(`SELECT a.* FROM assessments a JOIN users u ON u.id=$3 AND u.school_id=a.school_id AND u.role='student' AND u.is_active=true JOIN enrollments en ON en.student_id=u.id AND en.school_id=u.school_id AND en.academic_year=a.academic_year AND en.grade=a.grade AND en.section IS NOT DISTINCT FROM a.section AND en.status='active' JOIN school_academic_year_settings ay ON ay.school_id=a.school_id AND ay.academic_year=a.academic_year WHERE a.id=$1 AND a.school_id=$2 AND a.status='published' AND a.delivery_mode IN ('online','both') AND (a.starts_at IS NULL OR a.starts_at<=now()) AND (a.ends_at IS NULL OR a.ends_at>=now()) FOR SHARE OF a,u,en`,[req.params.id,req.user.school_id,req.user.sub]);
+  const a=await client.query(`SELECT a.* FROM assessments a JOIN users u ON u.id=$3 AND u.school_id=a.school_id AND u.role='student' AND u.is_active=true JOIN enrollments en ON en.student_id=u.id AND en.school_id=u.school_id AND en.academic_year=a.academic_year AND en.grade=a.grade AND en.section IS NOT DISTINCT FROM a.section AND en.status='active' JOIN school_academic_year_settings ay ON ay.school_id=a.school_id AND ay.academic_year=a.academic_year WHERE a.id=$1 AND a.school_id=$2 AND a.status='published' AND a.delivery_mode IN ('online','both') AND (a.starts_at IS NULL OR a.starts_at<=now()) AND (a.ends_at IS NULL OR a.ends_at>now()) FOR SHARE OF a,u,en`,[req.params.id,req.user.school_id,req.user.sub]);
   if(!a.rowCount){await client.query('ROLLBACK');return res.status(404).json({error:'assessment_not_available'});}
+  const existing=await client.query(`SELECT id,attempt_number,started_at FROM assessment_attempts WHERE assessment_id=$1 AND student_id=$2 AND status='in_progress' ORDER BY attempt_number DESC LIMIT 1 FOR UPDATE`,[req.params.id,req.user.sub]);
+  if(existing.rowCount){await client.query('COMMIT');return res.json({attempt:existing.rows[0],resumed:true});}
+  const last=await client.query(`SELECT COALESCE(MAX(attempt_number),0)::int AS n FROM assessment_attempts WHERE assessment_id=$1 AND student_id=$2 FOR UPDATE`,[req.params.id,req.user.sub]);
+  const number=last.rows[0].n+1;
+  if(number>Number(a.rows[0].max_attempts)){await client.query('ROLLBACK');return res.status(409).json({error:'attempt_limit_reached'});}
+  const t=await client.query(`INSERT INTO assessment_attempts(assessment_id,school_id,academic_year,student_id,attempt_number,status) VALUES($1,$2,$3,$4,$5,'in_progress') RETURNING id,attempt_number,started_at,status`,[a.rows[0].id,req.user.school_id,a.rows[0].academic_year,req.user.sub,number]);
+  await client.query('COMMIT');res.status(201).json({attempt:t.rows[0],duration_minutes:a.rows[0].duration_minutes});
+ }catch(e){await client.query('ROLLBACK');console.error(e);res.status(500).json({error:'assessment_start_failed'});}finally{client.release();}
+});
+app.post('/api/student/assessments/:id/submit',auth,allow('student'),async(req,res)=>{
+ const answers=req.body?.answers,attemptId=req.body?.attempt_id;
+ if(typeof attemptId!=='string'||!Array.isArray(answers)||!answers.length||answers.length>100||answers.some(x=>!x||typeof x.question_id!=='string'||typeof x.answer_text!=='string'||x.answer_text.length>5000)||new Set(answers.map(x=>x.question_id)).size!==answers.length)return res.status(400).json({error:'invalid_assessment_answers'});
+ const client=await pool.connect();
+ try{
+  await client.query('BEGIN');
+  const a=await client.query(`SELECT a.*,t.id AS attempt_id,t.attempt_number,t.started_at,t.status AS attempt_status FROM assessments a JOIN users u ON u.id=$3 AND u.school_id=a.school_id AND u.role='student' AND u.is_active=true JOIN enrollments en ON en.student_id=u.id AND en.school_id=u.school_id AND en.academic_year=a.academic_year AND en.grade=a.grade AND en.section IS NOT DISTINCT FROM a.section AND en.status='active' JOIN school_academic_year_settings ay ON ay.school_id=a.school_id AND ay.academic_year=a.academic_year JOIN assessment_attempts t ON t.assessment_id=a.id AND t.student_id=u.id AND t.school_id=a.school_id AND t.academic_year=a.academic_year WHERE a.id=$1 AND a.school_id=$2 AND t.id=$4 AND a.status='published' AND t.status='in_progress' AND a.delivery_mode IN ('online','both') FOR UPDATE OF a,t`,[req.params.id,req.user.school_id,req.user.sub,attemptId]);
+  if(!a.rowCount){await client.query('ROLLBACK');return res.status(404).json({error:'assessment_attempt_not_available'});}
+  const exam=a.rows[0];
+  if(exam.ends_at&&Date.parse(exam.ends_at)<=Date.now()){await client.query('ROLLBACK');return res.status(409).json({error:'assessment_closed'});}
+  if(exam.duration_minutes&&Date.now()-Date.parse(exam.started_at)>Number(exam.duration_minutes)*60000+30000){await client.query('ROLLBACK');return res.status(409).json({error:'assessment_time_expired'});}
   const qs=await client.query(`SELECT id,question_type,correct_answer,points FROM assessment_questions WHERE assessment_id=$1 ORDER BY position FOR SHARE`,[req.params.id]);
   const valid=new Map(qs.rows.map(x=>[x.id,x]));
   if(!valid.size||answers.length!==valid.size||answers.some(x=>!valid.has(x.question_id))){await client.query('ROLLBACK');return res.status(400).json({error:'answers_must_cover_all_questions'});}
-  const prior=await client.query(`SELECT attempt_number FROM assessment_attempts WHERE assessment_id=$1 AND student_id=$2 ORDER BY attempt_number DESC LIMIT 1 FOR UPDATE`,[req.params.id,req.user.sub]);
-  const number=(prior.rows[0]?.attempt_number||0)+1;
-  if(number> a.rows[0].max_attempts){await client.query('ROLLBACK');return res.status(409).json({error:'attempt_limit_reached'});}
   let autoScore=0,hasManual=false;
-  for(const x of answers){const question=valid.get(x.question_id);let awarded=null;if(['multiple_choice','true_false'].includes(question.question_type)){awarded=String(x.answer_text).trim()===String(question.correct_answer)?Number(question.points):0;autoScore+=awarded;}else hasManual=true;}
-  const t=await client.query(`INSERT INTO assessment_attempts(assessment_id,school_id,academic_year,student_id,attempt_number,status,submitted_at,score) VALUES($1,$2,$3,$4,$5,$6,now(),$7) RETURNING id,attempt_number,status,submitted_at`,[a.rows[0].id,req.user.school_id,a.rows[0].academic_year,req.user.sub,number,hasManual?'submitted':'graded',hasManual?null:autoScore]);
-  for(const x of answers){const question=valid.get(x.question_id);const awarded=['multiple_choice','true_false'].includes(question.question_type)?(String(x.answer_text).trim()===String(question.correct_answer)?Number(question.points):0):null;await client.query(`INSERT INTO assessment_answers(attempt_id,question_id,answer_text,awarded_points) VALUES($1,$2,$3,$4)`,[t.rows[0].id,x.question_id,x.answer_text,awarded]);}
+  for(const x of answers){const question=valid.get(x.question_id);if(['multiple_choice','true_false'].includes(question.question_type)){autoScore+=String(x.answer_text).trim()===String(question.correct_answer)?Number(question.points):0;}else hasManual=true;}
+  for(const x of answers){const question=valid.get(x.question_id);const awarded=['multiple_choice','true_false'].includes(question.question_type)?(String(x.answer_text).trim()===String(question.correct_answer)?Number(question.points):0):null;await client.query(`INSERT INTO assessment_answers(attempt_id,question_id,answer_text,awarded_points) VALUES($1,$2,$3,$4)`,[attemptId,x.question_id,x.answer_text,awarded]);}
+  const finalStatus=hasManual?'submitted':'graded';
+  await client.query(`UPDATE assessment_attempts SET status=$1,submitted_at=now(),score=$2 WHERE id=$3`,[finalStatus,hasManual?null:autoScore,attemptId]);
   let result=null;
-  if(!hasManual){const z=await client.query(`INSERT INTO assessment_results(assessment_id,school_id,academic_year,student_id,attempt_id,result_source,score,max_score,recorded_by) VALUES($1,$2,$3,$4,$5,'online',$6,$7,$8) ON CONFLICT(assessment_id,student_id) DO UPDATE SET attempt_id=EXCLUDED.attempt_id,result_source='online',score=EXCLUDED.score,max_score=EXCLUDED.max_score,recorded_by=EXCLUDED.recorded_by,recorded_at=now(),updated_at=now() RETURNING score,max_score`,[a.rows[0].id,req.user.school_id,a.rows[0].academic_year,req.user.sub,t.rows[0].id,autoScore,a.rows[0].max_score, a.rows[0].teacher_id]);result=z.rows[0];}
-  await client.query('COMMIT');res.status(201).json({attempt:t.rows[0],result,awaiting_teacher_review:hasManual});
+  if(!hasManual){const z=await client.query(`INSERT INTO assessment_results(assessment_id,school_id,academic_year,student_id,attempt_id,result_source,score,max_score,recorded_by) VALUES($1,$2,$3,$4,$5,'online',$6,$7,$8) ON CONFLICT(assessment_id,student_id) DO UPDATE SET attempt_id=EXCLUDED.attempt_id,result_source='online',score=EXCLUDED.score,max_score=EXCLUDED.max_score,feedback='',recorded_by=EXCLUDED.recorded_by,recorded_at=now(),updated_at=now() RETURNING score,max_score`,[exam.id,req.user.school_id,exam.academic_year,req.user.sub,attemptId,autoScore,exam.max_score,req.user.sub]);result=z.rows[0];}
+  await client.query('COMMIT');res.status(201).json({attempt:{id:attemptId,status:finalStatus,submitted_at:new Date().toISOString()},result,awaiting_teacher_review:hasManual});
  }catch(e){await client.query('ROLLBACK');console.error(e);res.status(500).json({error:'assessment_submit_failed'});}finally{client.release();}
 });
 app.get('/api/student/assessment-results',auth,allow('student'),async(req,res)=>{
