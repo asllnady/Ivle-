@@ -51,8 +51,11 @@ jobs:
           done
           cat /tmp/mock-brevo.log
           exit 1
-      - name: Apply database schema to CI PostgreSQL
-        run: npm run db:migrate
+      - name: Rehearse migration from the current main-branch schema
+        run: |
+          git fetch origin main
+          git show origin/main:src/schema.js > /tmp/legacy-schema.js
+          LEGACY_SCHEMA_FILE=/tmp/legacy-schema.js node tests/migration-rehearsal.js
       - name: Start API for PostgreSQL integration tests
         run: |
           node src/server.js > /tmp/platform-server.log 2>&1 &
