@@ -369,7 +369,7 @@ app.post('/api/student/assessments/:id/email-result',auth,allow('student'),async
  }catch(e){await q("UPDATE assessment_email_delivery_logs SET status='failed',failure_code='provider_request_error' WHERE id=$1",[logId]);res.status(502).json({error:'email_delivery_failed'});}
 });
 app.get('/api/student/assessment-results',auth,allow('student'),async(req,res)=>{
- const r=await q(`SELECT z.id,z.academic_year,z.score,z.max_score,z.result_source,z.feedback,z.recorded_at,a.assessment_type,a.period_label,a.term,a.title,b.title AS book_title FROM assessment_results z JOIN assessments a ON a.id=z.assessment_id AND a.school_id=z.school_id AND a.academic_year=z.academic_year JOIN books b ON b.id=a.book_id AND b.school_id=a.school_id WHERE z.school_id=$1 AND z.student_id=$2 ORDER BY z.academic_year DESC,z.recorded_at DESC`,[req.user.school_id,req.user.sub]);
+ const r=await q(`SELECT z.id,z.academic_year,z.score,z.max_score,z.result_source,z.feedback,z.recorded_at,a.assessment_type,a.period_label,a.term,a.title,b.title AS book_title FROM assessment_results z JOIN assessments a ON a.id=z.assessment_id AND a.school_id=z.school_id AND a.academic_year=z.academic_year JOIN books b ON b.id=a.book_id AND b.school_id=a.school_id WHERE z.school_id=$1 AND z.student_id=$2 AND z.teacher_approved IS TRUE ORDER BY z.academic_year DESC,z.recorded_at DESC`,[req.user.school_id,req.user.sub]);
  res.json(r.rows);
 });
 
