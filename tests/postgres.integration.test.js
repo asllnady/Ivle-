@@ -52,11 +52,11 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     const schoolA = await addSchool('Integration School A ' + randomUUID());
     const assessmentTables = await pool.query(
       "SELECT table_name FROM information_schema.tables WHERE table_schema='public' AND table_name = ANY($1::text[])",
-      [['assessments','assessment_questions','assessment_attempts','assessment_answers','assessment_results']]
+      [['assessments','assessment_questions','assessment_attempts','assessment_answers','assessment_results','assessment_email_releases','assessment_email_delivery_logs']]
     );
     assert.deepEqual(
       assessmentTables.rows.map(x => x.table_name).sort(),
-      ['assessment_answers','assessment_attempts','assessment_questions','assessment_results','assessments'].sort(),
+      ['assessment_answers','assessment_attempts','assessment_email_delivery_logs','assessment_email_releases','assessment_questions','assessment_results','assessments'].sort(),
       'assessment schema creates separate assessment, question, attempt, answer and result records'
     );
     const assessmentScopeConstraints = await pool.query(
@@ -357,6 +357,33 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     assert.equal(historicalAssessmentReport.status, 200, 'historical assessment report remains accessible to its school');
     assert.equal(historicalAssessmentReport.data.students.find(x => x.student_id === studentA.id).score, '82.00',
       'historical score remains linked to the completed enrollment year after student promotion');
+
+    // Result-email release is per-assessment, admin-only, and never exposes or stores
+    // the recipient address. Use a closed historical final result so this test
+    // never attempts a real external email delivery.
+    assert.equal((await request('/api/admin/assessments/' + historicalReportAssessment + '/email-release', teacherA, 'PUT', {approved:true})).status, 403,
+      'teachers cannot approve result email release');
+    assert.equal((await request('/api/student/assessments/' + historicalReportAssessment + '/email-result', studentA, 'POST', {email:'student@example.com'})).status, 404,
+      'students cannot request an email before admin approval');
+    const releaseApproval = await request('/api/admin/assessments/' + historicalReportAssessment + '/email-release', schoolAdminA, 'PUT', {approved:true});
+    assert.equal(releaseApproval.status, 200);
+    assert.equal(releaseApproval.data.approved, true);
+    assert.equal((await request('/api/admin/assessments/' + historicalReportAssessment + '/email-release', schoolAdminB, 'PUT', {approved:true})).status, 404,
+      'another school cannot approve this assessment email release');
+    assert.equal((await request('/api/admin/assessments/' + historicalReportAssessment + '/email-release', schoolAdminA, 'PUT', {approved:'yes'})).status, 400,
+      'email release approval requires a boolean');
+    assert.equal((await request('/api/student/assessments/' + historicalReportAssessment + '/email-result', studentA, 'POST', {email:'not-an-email'})).status, 400,
+      'student email address is validated before delivery');
+    const studentEmailLogs = await pool.query(
+      'SELECT status,provider_message_id FROM assessment_email_delivery_logs WHERE assessment_id=$1 AND student_id=$2',
+      [historicalReportAssessment, studentA.id]
+    );
+    assert.equal(studentEmailLogs.rowCount, 0, 'invalid or unapproved requests do not create delivery records or store an email address');
+    const releaseRevoke = await request('/api/admin/assessments/' + historicalReportAssessment + '/email-release', schoolAdminA, 'PUT', {approved:false});
+    assert.equal(releaseRevoke.status, 200);
+    assert.equal(releaseRevoke.data.approved, false);
+    assert.equal((await request('/api/student/assessments/' + historicalReportAssessment + '/email-result', studentA, 'POST', {email:'student@example.com'})).status, 404,
+      'revoking admin approval immediately blocks later student email requests');
 
     const extraHistoricalMonthly = (await pool.query(
       "INSERT INTO assessments(school_id,academic_year,teacher_id,assignment_id,book_id,grade,section,assessment_type,title,delivery_mode,max_score,status) VALUES($1,'2026-2027',$2,$3,$4,'Grade 6','A','monthly','Historical monthly test','paper',20,'closed') RETURNING id",
