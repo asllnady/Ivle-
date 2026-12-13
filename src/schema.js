@@ -712,7 +712,7 @@ BEGIN
  IF lower(trim(level_name))<>lower(trim(NEW.grade)) THEN
   RAISE EXCEPTION 'assignment_grade_level_name_mismatch' USING ERRCODE='23514';
  END IF;
- IF book_level IS NOT NULL AND book_level IS DISTINCT FROM NEW.grade_level_id THEN
+ IF book_level IS DISTINCT FROM NEW.grade_level_id THEN
   RAISE EXCEPTION 'assignment_book_grade_level_mismatch' USING ERRCODE='23514';
  END IF;
  RETURN NEW;
