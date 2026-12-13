@@ -50,6 +50,21 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     assert.equal(health.status, 200, 'application must be ready before integration tests');
 
     const schoolA = await addSchool('Integration School A ' + randomUUID());
+    const assessmentTables = await pool.query(
+      "SELECT table_name FROM information_schema.tables WHERE table_schema='public' AND table_name = ANY($1::text[])",
+      [['assessments','assessment_questions','assessment_attempts','assessment_answers','assessment_results']]
+    );
+    assert.deepEqual(
+      assessmentTables.rows.map(x => x.table_name).sort(),
+      ['assessment_answers','assessment_attempts','assessment_questions','assessment_results','assessments'].sort(),
+      'assessment schema creates separate assessment, question, attempt, answer and result records'
+    );
+    const assessmentScopeConstraints = await pool.query(
+      "SELECT conname FROM pg_constraint WHERE conname = ANY($1::text[])",
+      [['fk_assessment_assignment_scope','fk_assessment_book_school','fk_assessment_attempt_scope','fk_assessment_result_scope']]
+    );
+    assert.equal(assessmentScopeConstraints.rowCount, 4, 'assessment records enforce school and academic-year scope');
+
     const enrollmentFailureSuffix = randomUUID().replaceAll('-', '');
     enrollmentFailureFunction = 'test_fail_enrollment_' + enrollmentFailureSuffix;
     enrollmentFailureTrigger = 'test_fail_enrollment_trigger_' + enrollmentFailureSuffix;
