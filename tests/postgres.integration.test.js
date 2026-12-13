@@ -71,6 +71,7 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     const resetStudentPin = await request('/api/users/' + studentA.id + '/reset-pin', schoolAdminA, 'POST');
     assert.equal(resetStudentPin.status, 200, 'school admin can reset a student PIN');
     assert.ok(resetStudentPin.data.temporary_pin);
+    await pool.query('UPDATE users SET must_change_password=false WHERE id = ANY($1::uuid[])', [[teacherA.id, studentA.id]]);
 
     const otherAdminBefore = await pool.query('SELECT password_hash FROM users WHERE id=$1', [schoolAdminOther.id]);
     const resetOtherAdminPin = await request('/api/users/' + schoolAdminOther.id + '/reset-pin', schoolAdminA, 'POST');
