@@ -33,6 +33,38 @@ app.get('/api/admin/assessments',auth,allow('school_admin'),async(req,res)=>{
  ORDER BY a.created_at DESC`,[req.user.school_id,selectedYear,type]);
  res.json(rows.rows);
 });
+app.get('/api/admin/annual-grade-report',auth,allow('school_admin'),async(req,res)=>{
+ const year=String(req.query.academic_year||'').trim();
+ const grade=String(req.query.grade||'').trim();
+ const section=String(req.query.section||'').trim();
+ if(year&&!/^\\d{4}-\\d{4}$/.test(year))return res.status(400).json({error:'invalid_academic_year'});
+ const current=await q('SELECT academic_year FROM school_academic_year_settings WHERE school_id=$1',[req.user.school_id]);
+ const selectedYear=year||current.rows[0]?.academic_year||'2026-2027';
+ const rows=await q(`SELECT en.student_id,u.full_name,en.grade,en.section,b.id AS book_id,b.title AS book_title,
+ COUNT(a.id) FILTER(WHERE a.assessment_type='monthly')::int AS monthly_exam_count,
+ COUNT(z.id) FILTER(WHERE a.assessment_type='monthly')::int AS monthly_recorded_count,
+ COALESCE(SUM(z.score) FILTER(WHERE a.assessment_type='monthly'),0) AS monthly_score,
+ COALESCE(SUM(z.max_score) FILTER(WHERE a.assessment_type='monthly'),0) AS monthly_max_score,
+ COUNT(a.id) FILTER(WHERE a.assessment_type='midterm')::int AS midterm_exam_count,
+ COUNT(z.id) FILTER(WHERE a.assessment_type='midterm')::int AS midterm_recorded_count,
+ COALESCE(SUM(z.score) FILTER(WHERE a.assessment_type='midterm'),0) AS midterm_score,
+ COALESCE(SUM(z.max_score) FILTER(WHERE a.assessment_type='midterm'),0) AS midterm_max_score,
+ COUNT(a.id) FILTER(WHERE a.assessment_type='final')::int AS final_exam_count,
+ COUNT(z.id) FILTER(WHERE a.assessment_type='final')::int AS final_recorded_count,
+ COALESCE(SUM(z.score) FILTER(WHERE a.assessment_type='final'),0) AS final_score,
+ COALESCE(SUM(z.max_score) FILTER(WHERE a.assessment_type='final'),0) AS final_max_score,
+ CASE WHEN COUNT(a.id)>0 AND COUNT(a.id)=COUNT(z.id) THEN 'complete' ELSE 'incomplete' END AS result_status
+ FROM enrollments en
+ JOIN users u ON u.id=en.student_id AND u.school_id=en.school_id AND u.role='student'
+ JOIN assessments a ON a.school_id=en.school_id AND a.academic_year=en.academic_year AND a.grade=en.grade AND a.section IS NOT DISTINCT FROM en.section AND a.status IN ('published','closed','archived')
+ JOIN books b ON b.id=a.book_id AND b.school_id=a.school_id
+ LEFT JOIN assessment_results z ON z.assessment_id=a.id AND z.student_id=en.student_id AND z.school_id=en.school_id AND z.academic_year=en.academic_year
+ WHERE en.school_id=$1 AND en.academic_year=$2 AND en.status IN ('active','completed')
+ AND ($3='' OR en.grade=$3) AND ($4='' OR COALESCE(en.section,'')=$4)
+ GROUP BY en.student_id,u.full_name,en.grade,en.section,b.id,b.title
+ ORDER BY en.grade,en.section,u.full_name,b.title`,[req.user.school_id,selectedYear,grade,section]);
+ res.json({academic_year:selectedYear,rows:rows.rows});
+});
 app.get('/api/admin/assessments/:id/report',auth,allow('school_admin'),async(req,res)=>{
  const a=await q(`SELECT a.id,a.academic_year,a.assessment_type,a.title,a.grade,a.section,a.max_score,a.delivery_mode,a.status,b.title AS book_title,u.full_name AS teacher_name
  FROM assessments a JOIN books b ON b.id=a.book_id AND b.school_id=a.school_id JOIN users u ON u.id=a.teacher_id AND u.school_id=a.school_id
