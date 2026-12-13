@@ -256,6 +256,13 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     );
     assert.deepEqual(retainedConversationHistory.rows, studentConversationRowsBeforeDisable.rows,
       'conversation and messages remain after a blocked hard-delete attempt');
+    const retainedSubmission = await pool.query(
+      'SELECT hs.id, hs.score, hs.feedback, COUNT(ha.id)::int AS answer_count FROM homework_submissions hs LEFT JOIN homework_answers ha ON ha.submission_id=hs.id WHERE hs.homework_id=$1 AND hs.student_id=$2 GROUP BY hs.id',
+      [homeworkA.data.homework.id, studentA.id]
+    );
+    assert.equal(retainedSubmission.rowCount, 1, 'student hard-delete protection preserves the homework submission and grade');
+    assert.equal(retainedSubmission.rows[0].score, '100.00');
+    assert.equal(retainedSubmission.rows[0].answer_count, 1, 'student hard-delete protection preserves submitted answers');
     assert.equal((await request('/api/student/lessons/' + lessonC + '/messages', studentA, 'POST', { message: 'Unauthorized' })).status, 404);
 
     const studentMessageRevokeClient = await pool.connect();
