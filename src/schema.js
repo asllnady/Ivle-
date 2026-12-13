@@ -109,6 +109,33 @@ CREATE TABLE IF NOT EXISTS lesson_messages (
 );
 CREATE INDEX IF NOT EXISTS idx_lesson_conversations_teacher ON lesson_conversations(school_id,teacher_id,updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_lesson_messages_conversation ON lesson_messages(conversation_id,created_at);
+-- Keep conversation history when an account is hard-deleted: account removal
+-- must be blocked while it is referenced by a conversation or message.
+DO $conversation_history$
+BEGIN
+ IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname='lesson_conversations_student_id_fkey' AND conrelid='lesson_conversations'::regclass) THEN
+   ALTER TABLE lesson_conversations DROP CONSTRAINT lesson_conversations_student_id_fkey;
+ END IF;
+ IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='fk_lesson_conversations_student_history' AND conrelid='lesson_conversations'::regclass) THEN
+   ALTER TABLE lesson_conversations ADD CONSTRAINT fk_lesson_conversations_student_history
+    FOREIGN KEY(student_id) REFERENCES users(id) ON DELETE RESTRICT;
+ END IF;
+ IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname='lesson_conversations_teacher_id_fkey' AND conrelid='lesson_conversations'::regclass) THEN
+   ALTER TABLE lesson_conversations DROP CONSTRAINT lesson_conversations_teacher_id_fkey;
+ END IF;
+ IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='fk_lesson_conversations_teacher_history' AND conrelid='lesson_conversations'::regclass) THEN
+   ALTER TABLE lesson_conversations ADD CONSTRAINT fk_lesson_conversations_teacher_history
+    FOREIGN KEY(teacher_id) REFERENCES users(id) ON DELETE RESTRICT;
+ END IF;
+ IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname='lesson_messages_sender_id_fkey' AND conrelid='lesson_messages'::regclass) THEN
+   ALTER TABLE lesson_messages DROP CONSTRAINT lesson_messages_sender_id_fkey;
+ END IF;
+ IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='fk_lesson_messages_sender_history' AND conrelid='lesson_messages'::regclass) THEN
+   ALTER TABLE lesson_messages ADD CONSTRAINT fk_lesson_messages_sender_history
+    FOREIGN KEY(sender_id) REFERENCES users(id) ON DELETE RESTRICT;
+ END IF;
+END $conversation_history$;
+
 CREATE TABLE IF NOT EXISTS lesson_schedule (
  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
  school_id uuid NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
