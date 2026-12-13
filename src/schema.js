@@ -1,9 +1,37 @@
 export const schema = `
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 CREATE TABLE IF NOT EXISTS schools (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), name text NOT NULL, status text NOT NULL DEFAULT 'active' CHECK(status IN ('active','suspended')), created_at timestamptz NOT NULL DEFAULT now());
+
+-- Schools are suspended rather than hard-deleted so all tenant records remain auditable.
+CREATE OR REPLACE FUNCTION prevent_school_hard_delete()
+RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ RAISE EXCEPTION 'school_hard_delete_forbidden: suspend the school instead'
+  USING ERRCODE = '23514';
+END;
+$$;
+DROP TRIGGER IF EXISTS trg_prevent_school_hard_delete ON schools;
+CREATE TRIGGER trg_prevent_school_hard_delete
+ BEFORE DELETE ON schools
+ FOR EACH ROW EXECUTE FUNCTION prevent_school_hard_delete();
+
 CREATE TABLE IF NOT EXISTS users (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), school_id uuid REFERENCES schools(id) ON DELETE CASCADE, full_name text NOT NULL, login_id text NOT NULL UNIQUE, password_hash text NOT NULL, role text NOT NULL CHECK(role IN ('super_admin','school_admin','teacher','student')), must_change_password boolean NOT NULL DEFAULT true, is_active boolean NOT NULL DEFAULT true, grade text, section text, created_at timestamptz NOT NULL DEFAULT now(), CHECK ((role='super_admin' AND school_id IS NULL) OR (role<>'super_admin' AND school_id IS NOT NULL)));
 CREATE INDEX IF NOT EXISTS idx_users_school_role ON users(school_id, role);
-CREATE TABLE IF NOT EXISTS enrollments (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), school_id uuid NOT NULL REFERENCES schools(id) ON DELETE CASCADE, student_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE, grade text NOT NULL, section text, academic_year text NOT NULL, status text NOT NULL DEFAULT 'active', UNIQUE(school_id,student_id,academic_year));
+-- User accounts are deactivated, never hard-deleted, to preserve enrollments and academic history.
+CREATE OR REPLACE FUNCTION prevent_user_hard_delete()
+RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ RAISE EXCEPTION 'user_hard_delete_forbidden: deactivate the account instead'
+  USING ERRCODE = '23514';
+END;
+$$;
+DROP TRIGGER IF EXISTS trg_prevent_user_hard_delete ON users;
+CREATE TRIGGER trg_prevent_user_hard_delete
+ BEFORE DELETE ON users
+ FOR EACH ROW EXECUTE FUNCTION prevent_user_hard_delete();
+CREATE TABLE IF NOT EXISTS school_academic_year_settings (school_id uuid PRIMARY KEY REFERENCES schools(id) ON DELETE CASCADE, academic_year text NOT NULL, updated_by uuid REFERENCES users(id) ON DELETE SET NULL, updated_at timestamptz NOT NULL DEFAULT now());
+CREATE TABLE IF NOT EXISTS enrollments (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), school_id uuid NOT NULL REFERENCES schools(id) ON DELETE CASCADE, student_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE, grade text NOT NULL, section text, academic_year text NOT NULL, status text NOT NULL DEFAULT 'active', stage_name text, UNIQUE(school_id,student_id,academic_year));
+ALTER TABLE enrollments ADD COLUMN IF NOT EXISTS stage_name text;
 CREATE INDEX IF NOT EXISTS idx_enrollments_school_grade ON enrollments(school_id,grade,section);
 CREATE TABLE IF NOT EXISTS books (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), school_id uuid NOT NULL REFERENCES schools(id) ON DELETE CASCADE, title text NOT NULL, subject text NOT NULL, grade text NOT NULL, created_by uuid REFERENCES users(id) ON DELETE SET NULL, created_at timestamptz NOT NULL DEFAULT now());
 CREATE TABLE IF NOT EXISTS units (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), book_id uuid NOT NULL REFERENCES books(id) ON DELETE CASCADE, unit_number int NOT NULL, title text NOT NULL, UNIQUE(book_id,unit_number));
@@ -32,6 +60,7 @@ CREATE TABLE IF NOT EXISTS teacher_assignments (
  created_at timestamptz NOT NULL DEFAULT now(),
  UNIQUE(school_id,teacher_id,subject)
 );
+CREATE UNIQUE INDEX IF NOT EXISTS uq_teacher_assignments_id_school_teacher ON teacher_assignments(id,school_id,teacher_id);
 CREATE TABLE IF NOT EXISTS teacher_assignment_grades (
  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
  assignment_id uuid NOT NULL REFERENCES teacher_assignments(id) ON DELETE CASCADE,
@@ -86,15 +115,77 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS section text;
 ALTER TABLE books ADD COLUMN IF NOT EXISTS school_id uuid REFERENCES schools(id) ON DELETE CASCADE;
 ALTER TABLE teacher_assignment_grades ADD COLUMN IF NOT EXISTS section text;
 ALTER TABLE teacher_lesson_sessions ADD COLUMN IF NOT EXISTS section text;
+ALTER TABLE teacher_lesson_sessions ADD COLUMN IF NOT EXISTS lesson_content text NOT NULL DEFAULT '';
+-- Direct teacher/student lesson messaging and per-assignment lesson schedule.
+CREATE TABLE IF NOT EXISTS lesson_conversations (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+ school_id uuid NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+ lesson_id uuid NOT NULL REFERENCES teacher_lesson_sessions(id) ON DELETE CASCADE,
+ student_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ teacher_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ created_at timestamptz NOT NULL DEFAULT now(),
+ updated_at timestamptz NOT NULL DEFAULT now(),
+ UNIQUE(lesson_id,student_id)
+);
+CREATE TABLE IF NOT EXISTS lesson_messages (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+ conversation_id uuid NOT NULL REFERENCES lesson_conversations(id) ON DELETE CASCADE,
+ sender_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ sender_role text NOT NULL CHECK(sender_role IN ('student','teacher')),
+ message text NOT NULL CHECK(length(trim(message)) BETWEEN 1 AND 5000),
+ created_at timestamptz NOT NULL DEFAULT now(),
+ read_at timestamptz
+);
+CREATE INDEX IF NOT EXISTS idx_lesson_conversations_teacher ON lesson_conversations(school_id,teacher_id,updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_lesson_messages_conversation ON lesson_messages(conversation_id,created_at);
+-- Keep conversation history when an account is hard-deleted: account removal
+-- must be blocked while it is referenced by a conversation or message.
+DO $conversation_history$
+BEGIN
+ IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname='lesson_conversations_student_id_fkey' AND conrelid='lesson_conversations'::regclass) THEN
+   ALTER TABLE lesson_conversations DROP CONSTRAINT lesson_conversations_student_id_fkey;
+ END IF;
+ IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='fk_lesson_conversations_student_history' AND conrelid='lesson_conversations'::regclass) THEN
+   ALTER TABLE lesson_conversations ADD CONSTRAINT fk_lesson_conversations_student_history
+    FOREIGN KEY(student_id) REFERENCES users(id) ON DELETE RESTRICT;
+ END IF;
+ IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname='lesson_conversations_teacher_id_fkey' AND conrelid='lesson_conversations'::regclass) THEN
+   ALTER TABLE lesson_conversations DROP CONSTRAINT lesson_conversations_teacher_id_fkey;
+ END IF;
+ IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='fk_lesson_conversations_teacher_history' AND conrelid='lesson_conversations'::regclass) THEN
+   ALTER TABLE lesson_conversations ADD CONSTRAINT fk_lesson_conversations_teacher_history
+    FOREIGN KEY(teacher_id) REFERENCES users(id) ON DELETE RESTRICT;
+ END IF;
+ IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname='lesson_messages_sender_id_fkey' AND conrelid='lesson_messages'::regclass) THEN
+   ALTER TABLE lesson_messages DROP CONSTRAINT lesson_messages_sender_id_fkey;
+ END IF;
+ IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='fk_lesson_messages_sender_history' AND conrelid='lesson_messages'::regclass) THEN
+   ALTER TABLE lesson_messages ADD CONSTRAINT fk_lesson_messages_sender_history
+    FOREIGN KEY(sender_id) REFERENCES users(id) ON DELETE RESTRICT;
+ END IF;
+END $conversation_history$;
+
+
+
+
+CREATE TABLE IF NOT EXISTS lesson_schedule (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+ school_id uuid NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+ lesson_id uuid NOT NULL REFERENCES teacher_lesson_sessions(id) ON DELETE CASCADE,
+ assignment_id uuid NOT NULL REFERENCES teacher_assignments(id) ON DELETE CASCADE,
+ teacher_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ scheduled_at timestamptz NOT NULL,
+ created_at timestamptz NOT NULL DEFAULT now(),
+ updated_at timestamptz NOT NULL DEFAULT now(),
+ UNIQUE(lesson_id)
+);
+CREATE INDEX IF NOT EXISTS idx_lesson_schedule_assignment_date ON lesson_schedule(school_id,assignment_id,scheduled_at);
 CREATE TABLE IF NOT EXISTS app_migrations (name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now());
 DO $$
 BEGIN
  IF NOT EXISTS (SELECT 1 FROM app_migrations WHERE name='2026-12-school-owned-empty-curriculum') THEN
-   DELETE FROM student_questions;
-   DELETE FROM books;
-   DELETE FROM teacher_assignments WHERE NOT EXISTS (
-     SELECT 1 FROM teacher_assignment_grades ag WHERE ag.assignment_id=teacher_assignments.id
-   );
+   -- Preserve existing school curriculum, lessons, and student questions.
+   -- This migration is intentionally non-destructive.
    UPDATE users u SET section=en.section
    FROM enrollments en
    WHERE u.role='student' AND u.section IS NULL AND en.student_id=u.id AND en.school_id=u.school_id
@@ -102,9 +193,426 @@ BEGIN
    INSERT INTO app_migrations(name) VALUES('2026-12-school-owned-empty-curriculum');
  END IF;
 END $$;
+-- Backfill legacy global books only when ownership is unambiguous.
+UPDATE books b
+SET school_id = owners.school_id
+FROM (
+  SELECT book_id, MIN(school_id::text)::uuid AS school_id
+  FROM teacher_book_assignments
+  GROUP BY book_id
+  HAVING COUNT(DISTINCT school_id) = 1
+) owners
+WHERE b.id = owners.book_id AND b.school_id IS NULL;
+
+-- For books without a legacy assignment, the creator's school is a safe fallback.
+UPDATE books b
+SET school_id = u.school_id
+FROM users u
+WHERE b.school_id IS NULL
+  AND b.created_by = u.id
+  AND u.school_id IS NOT NULL
+  AND NOT EXISTS (
+    SELECT 1 FROM teacher_book_assignments tba
+    WHERE tba.book_id = b.id
+    GROUP BY tba.book_id
+    HAVING COUNT(DISTINCT tba.school_id) > 1
+  );
+
+DO $$
+DECLARE unresolved_count integer;
+BEGIN
+  SELECT COUNT(*) INTO unresolved_count FROM books WHERE school_id IS NULL;
+  IF unresolved_count > 0 THEN
+    RAISE EXCEPTION
+      'School ownership migration stopped: % legacy book(s) have no unambiguous school. Resolve shared or orphaned book ownership before retrying.',
+      unresolved_count;
+  END IF;
+END $$;
 ALTER TABLE books ALTER COLUMN school_id SET NOT NULL;
 ALTER TABLE teacher_assignment_grades DROP CONSTRAINT IF EXISTS teacher_assignment_grades_assignment_id_grade_book_id_key;
 CREATE UNIQUE INDEX IF NOT EXISTS uq_assignment_grade_book_section
  ON teacher_assignment_grades(assignment_id,grade,book_id,COALESCE(section,''));
 CREATE INDEX IF NOT EXISTS idx_books_school_subject_grade ON books(school_id,subject,grade);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_books_id_school ON books(id,school_id);
+-- Additive security hardening for teacher-to-class assignments.
+-- Existing rows are preserved; the NOT VALID foreign key checks new writes
+-- while allowing a later data audit before full validation.
+CREATE INDEX IF NOT EXISTS idx_enrollments_student_scope
+ ON enrollments(school_id,student_id,grade,section,status);
+CREATE INDEX IF NOT EXISTS idx_assignment_grade_scope
+ ON teacher_assignment_grades(assignment_id,book_id,grade,section,status);
+CREATE INDEX IF NOT EXISTS idx_sessions_student_scope
+ ON teacher_lesson_sessions(school_id,grade,section,status,updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_sessions_assignment_teacher
+ ON teacher_lesson_sessions(assignment_id,school_id,teacher_id);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_teacher_assignments_scope_identity
+ ON teacher_assignments(id,school_id,teacher_id);
+DO $migration$
+BEGIN
+ IF NOT EXISTS (
+   SELECT 1 FROM pg_constraint
+   WHERE conname='fk_lesson_session_assignment_scope'
+     AND conrelid='teacher_lesson_sessions'::regclass
+ ) THEN
+   ALTER TABLE teacher_lesson_sessions
+    ADD CONSTRAINT fk_lesson_session_assignment_scope
+    FOREIGN KEY (assignment_id,school_id,teacher_id)
+    REFERENCES teacher_assignments(id,school_id,teacher_id)
+    NOT VALID;
+ END IF;
+END $migration$;
+
+
+-- Homework is scoped to the exact lesson, teacher assignment, and school.
+CREATE TABLE IF NOT EXISTS lesson_homework (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+ school_id uuid NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+ lesson_id uuid NOT NULL REFERENCES teacher_lesson_sessions(id) ON DELETE CASCADE,
+ assignment_id uuid NOT NULL REFERENCES teacher_assignments(id) ON DELETE CASCADE,
+ teacher_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ title text NOT NULL CHECK(length(trim(title)) BETWEEN 1 AND 240),
+ instructions text NOT NULL DEFAULT '',
+ due_at timestamptz,
+ status text NOT NULL DEFAULT 'draft' CHECK(status IN ('draft','published')),
+ created_at timestamptz NOT NULL DEFAULT now(),
+ updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_homework_lesson_scope ON lesson_homework(school_id,lesson_id,status,due_at);
+CREATE INDEX IF NOT EXISTS idx_homework_teacher_scope ON lesson_homework(school_id,teacher_id,created_at DESC);
+CREATE TABLE IF NOT EXISTS homework_questions (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+ homework_id uuid NOT NULL REFERENCES lesson_homework(id) ON DELETE CASCADE,
+ question_text text NOT NULL CHECK(length(trim(question_text)) BETWEEN 1 AND 3000),
+ question_type text NOT NULL DEFAULT 'text' CHECK(question_type IN ('text','multiple_choice')),
+ options jsonb NOT NULL DEFAULT '[]'::jsonb,
+ position integer NOT NULL DEFAULT 1 CHECK(position > 0),
+ created_at timestamptz NOT NULL DEFAULT now(),
+ UNIQUE(homework_id,position)
+);
+CREATE TABLE IF NOT EXISTS homework_submissions (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+ homework_id uuid NOT NULL REFERENCES lesson_homework(id) ON DELETE CASCADE,
+ school_id uuid NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+ student_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ status text NOT NULL DEFAULT 'submitted' CHECK(status IN ('submitted','reviewed')),
+ submitted_at timestamptz NOT NULL DEFAULT now(),
+ score numeric(7,2),
+ feedback text NOT NULL DEFAULT '',
+ graded_by uuid REFERENCES users(id) ON DELETE SET NULL,
+ graded_at timestamptz,
+ UNIQUE(homework_id,student_id)
+);
+CREATE INDEX IF NOT EXISTS idx_homework_submissions_student ON homework_submissions(school_id,student_id,submitted_at DESC);
+CREATE TABLE IF NOT EXISTS homework_answers (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+ submission_id uuid NOT NULL REFERENCES homework_submissions(id) ON DELETE CASCADE,
+ question_id uuid NOT NULL REFERENCES homework_questions(id) ON DELETE CASCADE,
+ answer_text text NOT NULL DEFAULT '',
+ created_at timestamptz NOT NULL DEFAULT now(),
+ updated_at timestamptz NOT NULL DEFAULT now(),
+ UNIQUE(submission_id,question_id)
+);
+CREATE INDEX IF NOT EXISTS idx_homework_questions_order ON homework_questions(homework_id,position);
+
+-- Preserve student questions and homework submissions/grades on account removal.
+DO $student_academic_history$
+BEGIN
+ IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname='student_questions_student_id_fkey' AND conrelid='student_questions'::regclass) THEN
+   ALTER TABLE student_questions DROP CONSTRAINT student_questions_student_id_fkey;
+ END IF;
+ IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='fk_student_questions_student_history' AND conrelid='student_questions'::regclass) THEN
+   ALTER TABLE student_questions ADD CONSTRAINT fk_student_questions_student_history
+    FOREIGN KEY(student_id) REFERENCES users(id) ON DELETE RESTRICT;
+ END IF;
+ IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname='homework_submissions_student_id_fkey' AND conrelid='homework_submissions'::regclass) THEN
+   ALTER TABLE homework_submissions DROP CONSTRAINT homework_submissions_student_id_fkey;
+ END IF;
+ IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='fk_homework_submissions_student_history' AND conrelid='homework_submissions'::regclass) THEN
+   ALTER TABLE homework_submissions ADD CONSTRAINT fk_homework_submissions_student_history
+    FOREIGN KEY(student_id) REFERENCES users(id) ON DELETE RESTRICT;
+ END IF;
+END $student_academic_history$;
+
+-- Retain lesson conversations and graded homework when parent content is removed.
+DO $learning_record_retention$
+BEGIN
+ IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname='lesson_conversations_lesson_id_fkey' AND conrelid='lesson_conversations'::regclass) THEN
+   ALTER TABLE lesson_conversations DROP CONSTRAINT lesson_conversations_lesson_id_fkey;
+ END IF;
+ IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='fk_lesson_conversations_lesson_history' AND conrelid='lesson_conversations'::regclass) THEN
+   ALTER TABLE lesson_conversations ADD CONSTRAINT fk_lesson_conversations_lesson_history
+    FOREIGN KEY(lesson_id) REFERENCES teacher_lesson_sessions(id) ON DELETE RESTRICT;
+ END IF;
+ IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname='lesson_homework_lesson_id_fkey' AND conrelid='lesson_homework'::regclass) THEN
+   ALTER TABLE lesson_homework DROP CONSTRAINT lesson_homework_lesson_id_fkey;
+ END IF;
+ IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='fk_lesson_homework_lesson_history' AND conrelid='lesson_homework'::regclass) THEN
+   ALTER TABLE lesson_homework ADD CONSTRAINT fk_lesson_homework_lesson_history
+    FOREIGN KEY(lesson_id) REFERENCES teacher_lesson_sessions(id) ON DELETE RESTRICT;
+ END IF;
+ IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname='homework_submissions_homework_id_fkey' AND conrelid='homework_submissions'::regclass) THEN
+   ALTER TABLE homework_submissions DROP CONSTRAINT homework_submissions_homework_id_fkey;
+ END IF;
+ IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='fk_homework_submissions_homework_history' AND conrelid='homework_submissions'::regclass) THEN
+   ALTER TABLE homework_submissions ADD CONSTRAINT fk_homework_submissions_homework_history
+    FOREIGN KEY(homework_id) REFERENCES lesson_homework(id) ON DELETE RESTRICT;
+ END IF;
+ IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname='homework_answers_question_id_fkey' AND conrelid='homework_answers'::regclass) THEN
+   ALTER TABLE homework_answers DROP CONSTRAINT homework_answers_question_id_fkey;
+ END IF;
+ IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='fk_homework_answers_question_history' AND conrelid='homework_answers'::regclass) THEN
+   ALTER TABLE homework_answers ADD CONSTRAINT fk_homework_answers_question_history
+    FOREIGN KEY(question_id) REFERENCES homework_questions(id) ON DELETE RESTRICT;
+ END IF;
+END $learning_record_retention$;
+-- Per-school academic stages and ordered grade levels. Deactivate instead of deleting to preserve history.
+CREATE TABLE IF NOT EXISTS school_academic_stages (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+ school_id uuid NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+ name text NOT NULL,
+ position integer NOT NULL DEFAULT 0,
+ is_active boolean NOT NULL DEFAULT true,
+ UNIQUE(school_id,name),
+ UNIQUE(id,school_id)
+);
+CREATE TABLE IF NOT EXISTS school_grade_levels (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+ school_id uuid NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+ stage_id uuid NOT NULL,
+ name text NOT NULL,
+ position integer NOT NULL DEFAULT 0,
+ is_active boolean NOT NULL DEFAULT true,
+ UNIQUE(school_id,name),
+ FOREIGN KEY(stage_id,school_id) REFERENCES school_academic_stages(id,school_id) ON DELETE RESTRICT
+);
+CREATE INDEX IF NOT EXISTS idx_school_grade_levels_order ON school_grade_levels(school_id,is_active,stage_id,position);
+-- One current academic year per school; preserve old assignments and lessons by year.
+INSERT INTO school_academic_year_settings(school_id,academic_year)
+SELECT sc.id,COALESCE((SELECT e.academic_year FROM enrollments e WHERE e.school_id=sc.id AND e.status='active' ORDER BY e.academic_year DESC LIMIT 1),'2026-2027') FROM schools sc ON CONFLICT(school_id) DO NOTHING;
+ALTER TABLE teacher_assignment_grades ADD COLUMN IF NOT EXISTS academic_year text;
+UPDATE teacher_assignment_grades ag SET academic_year=COALESCE((SELECT st.academic_year FROM teacher_assignments ta JOIN school_academic_year_settings st ON st.school_id=ta.school_id WHERE ta.id=ag.assignment_id),'2026-2027') WHERE ag.academic_year IS NULL;
+ALTER TABLE teacher_assignment_grades ALTER COLUMN academic_year SET NOT NULL;
+ALTER TABLE teacher_lesson_sessions ADD COLUMN IF NOT EXISTS academic_year text;
+UPDATE teacher_lesson_sessions s SET academic_year=COALESCE((SELECT ag.academic_year FROM teacher_assignment_grades ag WHERE ag.assignment_id=s.assignment_id AND ag.book_id=s.book_id AND ag.grade=s.grade AND ag.section IS NOT DISTINCT FROM s.section ORDER BY ag.created_at DESC LIMIT 1),(SELECT st.academic_year FROM school_academic_year_settings st WHERE st.school_id=s.school_id),'2026-2027') WHERE s.academic_year IS NULL;
+ALTER TABLE teacher_lesson_sessions ALTER COLUMN academic_year SET NOT NULL;
+DROP INDEX IF EXISTS uq_assignment_grade_book_section;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_assignment_grade_book_section_year ON teacher_assignment_grades(assignment_id,grade,book_id,COALESCE(section,''),academic_year);
+CREATE INDEX IF NOT EXISTS idx_assignment_grade_year_scope ON teacher_assignment_grades(assignment_id,academic_year,status,grade,section);
+CREATE INDEX IF NOT EXISTS idx_sessions_year_scope ON teacher_lesson_sessions(school_id,academic_year,grade,section,status);
+ALTER TABLE teacher_assignment_grades ALTER COLUMN academic_year DROP DEFAULT;
+ALTER TABLE teacher_lesson_sessions ALTER COLUMN academic_year DROP DEFAULT;
+CREATE OR REPLACE FUNCTION set_assignment_grade_academic_year()
+RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ IF NEW.academic_year IS NULL THEN
+  SELECT ay.academic_year INTO NEW.academic_year
+  FROM teacher_assignments ta
+  JOIN school_academic_year_settings ay ON ay.school_id=ta.school_id
+  WHERE ta.id=NEW.assignment_id;
+ END IF;
+ IF NEW.academic_year IS NULL THEN NEW.academic_year := '2026-2027'; END IF;
+ RETURN NEW;
+END;
+$$;
+DROP TRIGGER IF EXISTS trg_assignment_grade_academic_year ON teacher_assignment_grades;
+CREATE TRIGGER trg_assignment_grade_academic_year BEFORE INSERT ON teacher_assignment_grades
+FOR EACH ROW EXECUTE FUNCTION set_assignment_grade_academic_year();
+CREATE OR REPLACE FUNCTION set_lesson_session_academic_year()
+RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ IF NEW.academic_year IS NULL THEN
+  SELECT academic_year INTO NEW.academic_year FROM school_academic_year_settings WHERE school_id=NEW.school_id;
+ END IF;
+ IF NEW.academic_year IS NULL THEN NEW.academic_year := '2026-2027'; END IF;
+ RETURN NEW;
+END;
+$$;
+DROP TRIGGER IF EXISTS trg_lesson_session_academic_year ON teacher_lesson_sessions;
+CREATE TRIGGER trg_lesson_session_academic_year BEFORE INSERT ON teacher_lesson_sessions
+FOR EACH ROW EXECUTE FUNCTION set_lesson_session_academic_year();
+
+
+-- Independent assessment system: monthly, midterm and end-of-year exams.
+-- Assessment records are year-scoped and retained as academic history.
+CREATE TABLE IF NOT EXISTS assessments (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+ school_id uuid NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+ academic_year text NOT NULL,
+ teacher_id uuid NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+ assignment_id uuid NOT NULL REFERENCES teacher_assignments(id) ON DELETE RESTRICT,
+ book_id uuid NOT NULL REFERENCES books(id) ON DELETE RESTRICT,
+ grade text NOT NULL,
+ section text,
+ assessment_type text NOT NULL CHECK(assessment_type IN ('monthly','midterm','final')),
+ period_label text NOT NULL DEFAULT '',
+ term text NOT NULL DEFAULT '',
+ title text NOT NULL CHECK(length(trim(title)) BETWEEN 1 AND 240),
+ instructions text NOT NULL DEFAULT '',
+ delivery_mode text NOT NULL DEFAULT 'online' CHECK(delivery_mode IN ('online','paper','both')),
+ duration_minutes integer CHECK(duration_minutes IS NULL OR duration_minutes BETWEEN 1 AND 600),
+ max_score numeric(8,2) NOT NULL DEFAULT 100 CHECK(max_score > 0),
+ max_attempts integer NOT NULL DEFAULT 1 CHECK(max_attempts BETWEEN 1 AND 10),
+ starts_at timestamptz,
+ ends_at timestamptz,
+ status text NOT NULL DEFAULT 'draft' CHECK(status IN ('draft','published','closed','archived')),
+ created_at timestamptz NOT NULL DEFAULT now(),
+ updated_at timestamptz NOT NULL DEFAULT now(),
+ CHECK(ends_at IS NULL OR starts_at IS NULL OR ends_at > starts_at),
+ UNIQUE(id,school_id,academic_year)
+);
+CREATE INDEX IF NOT EXISTS idx_assessments_school_year_scope
+ ON assessments(school_id,academic_year,grade,section,assessment_type,status);
+CREATE INDEX IF NOT EXISTS idx_assessments_teacher_year
+ ON assessments(school_id,teacher_id,academic_year,status,created_at DESC);
+
+CREATE TABLE IF NOT EXISTS assessment_questions (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+ assessment_id uuid NOT NULL REFERENCES assessments(id) ON DELETE RESTRICT,
+ question_text text NOT NULL CHECK(length(trim(question_text)) BETWEEN 1 AND 5000),
+ question_type text NOT NULL CHECK(question_type IN ('multiple_choice','true_false','short_answer','essay')),
+ options jsonb NOT NULL DEFAULT '[]'::jsonb CHECK(jsonb_typeof(options)='array'),
+ correct_answer text,
+ points numeric(8,2) NOT NULL CHECK(points > 0),
+ position integer NOT NULL CHECK(position > 0),
+ created_at timestamptz NOT NULL DEFAULT now(),
+ UNIQUE(assessment_id,position)
+);
+CREATE INDEX IF NOT EXISTS idx_assessment_questions_order
+ ON assessment_questions(assessment_id,position);
+
+CREATE TABLE IF NOT EXISTS assessment_attempts (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+ assessment_id uuid NOT NULL REFERENCES assessments(id) ON DELETE RESTRICT,
+ school_id uuid NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+ academic_year text NOT NULL,
+ student_id uuid NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+ attempt_number integer NOT NULL CHECK(attempt_number BETWEEN 1 AND 10),
+ status text NOT NULL DEFAULT 'in_progress' CHECK(status IN ('in_progress','submitted','graded','voided')),
+ started_at timestamptz NOT NULL DEFAULT now(),
+ submitted_at timestamptz,
+ score numeric(8,2),
+ graded_by uuid REFERENCES users(id) ON DELETE SET NULL,
+ graded_at timestamptz,
+ feedback text NOT NULL DEFAULT '',
+ UNIQUE(assessment_id,student_id,attempt_number),
+ UNIQUE(id,assessment_id,student_id),
+ CHECK(score IS NULL OR score >= 0)
+);
+CREATE INDEX IF NOT EXISTS idx_assessment_attempts_student_year
+ ON assessment_attempts(school_id,student_id,academic_year,started_at DESC);
+CREATE INDEX IF NOT EXISTS idx_assessment_attempts_assessment
+ ON assessment_attempts(assessment_id,status,submitted_at);
+
+CREATE TABLE IF NOT EXISTS assessment_answers (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+ attempt_id uuid NOT NULL REFERENCES assessment_attempts(id) ON DELETE RESTRICT,
+ question_id uuid NOT NULL REFERENCES assessment_questions(id) ON DELETE RESTRICT,
+ answer_text text NOT NULL DEFAULT '',
+ awarded_points numeric(8,2) CHECK(awarded_points IS NULL OR awarded_points >= 0),
+ feedback text NOT NULL DEFAULT '',
+ graded_by uuid REFERENCES users(id) ON DELETE SET NULL,
+ graded_at timestamptz,
+ created_at timestamptz NOT NULL DEFAULT now(),
+ updated_at timestamptz NOT NULL DEFAULT now(),
+ UNIQUE(attempt_id,question_id)
+);
+CREATE INDEX IF NOT EXISTS idx_assessment_answers_attempt
+ ON assessment_answers(attempt_id);
+
+-- One published result per student and assessment. Paper marks and approved
+-- online results share this ledger while attempts and answers remain separate.
+CREATE TABLE IF NOT EXISTS assessment_results (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+ assessment_id uuid NOT NULL REFERENCES assessments(id) ON DELETE RESTRICT,
+ school_id uuid NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+ academic_year text NOT NULL,
+ student_id uuid NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+ attempt_id uuid REFERENCES assessment_attempts(id) ON DELETE RESTRICT,
+ result_source text NOT NULL CHECK(result_source IN ('online','paper')),
+ score numeric(8,2) NOT NULL CHECK(score >= 0),
+ max_score numeric(8,2) NOT NULL CHECK(max_score > 0 AND score <= max_score),
+ feedback text NOT NULL DEFAULT '',
+ recorded_by uuid NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+ teacher_approved boolean NOT NULL DEFAULT false,
+ teacher_approved_by uuid REFERENCES users(id) ON DELETE RESTRICT,
+ teacher_approved_at timestamptz,
+ recorded_at timestamptz NOT NULL DEFAULT now(),
+ updated_at timestamptz NOT NULL DEFAULT now(),
+ UNIQUE(assessment_id,student_id),
+ CHECK((result_source='online' AND attempt_id IS NOT NULL) OR (result_source='paper' AND attempt_id IS NULL))
+);
+CREATE INDEX IF NOT EXISTS idx_assessment_results_student_year
+ ON assessment_results(school_id,student_id,academic_year,recorded_at DESC);
+CREATE INDEX IF NOT EXISTS idx_assessment_results_assessment
+ ON assessment_results(assessment_id,school_id,academic_year);
+-- Existing auto-graded results remain pending until a teacher reviews them.
+ALTER TABLE assessment_results ADD COLUMN IF NOT EXISTS teacher_approved boolean NOT NULL DEFAULT false;
+ALTER TABLE assessment_results ADD COLUMN IF NOT EXISTS teacher_approved_by uuid REFERENCES users(id) ON DELETE RESTRICT;
+ALTER TABLE assessment_results ADD COLUMN IF NOT EXISTS teacher_approved_at timestamptz;
+DO $assessment_result_approval_check$
+BEGIN
+ IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='assessment_result_teacher_approval_check' AND conrelid='assessment_results'::regclass) THEN
+  ALTER TABLE assessment_results ADD CONSTRAINT assessment_result_teacher_approval_check
+   CHECK((teacher_approved=false) OR (teacher_approved_by IS NOT NULL AND teacher_approved_at IS NOT NULL));
+ END IF;
+END
+$assessment_result_approval_check$;
+
+-- Per-assessment administrative release for midterm/final result emails.
+-- No student email address is stored in this table or elsewhere.
+CREATE TABLE IF NOT EXISTS assessment_email_releases (
+ assessment_id uuid PRIMARY KEY REFERENCES assessments(id) ON DELETE RESTRICT,
+ school_id uuid NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+ approved boolean NOT NULL DEFAULT false,
+ approved_by uuid REFERENCES users(id) ON DELETE SET NULL,
+ approved_at timestamptz,
+ updated_at timestamptz NOT NULL DEFAULT now(),
+ CHECK((approved=false) OR (approved_by IS NOT NULL AND approved_at IS NOT NULL))
+);
+CREATE INDEX IF NOT EXISTS idx_assessment_email_releases_school
+ ON assessment_email_releases(school_id,approved,updated_at DESC);
+
+-- Delivery audit contains no recipient address or message body.
+CREATE TABLE IF NOT EXISTS assessment_email_delivery_logs (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+ assessment_id uuid NOT NULL REFERENCES assessments(id) ON DELETE RESTRICT,
+ result_id uuid NOT NULL REFERENCES assessment_results(id) ON DELETE RESTRICT,
+ school_id uuid NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+ student_id uuid NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+ status text NOT NULL CHECK(status IN ('queued','sent','failed')),
+ provider text NOT NULL DEFAULT 'brevo',
+ provider_message_id text,
+ failure_code text,
+ requested_at timestamptz NOT NULL DEFAULT now(),
+ sent_at timestamptz
+);
+CREATE INDEX IF NOT EXISTS idx_assessment_email_delivery_student
+ ON assessment_email_delivery_logs(school_id,student_id,requested_at DESC);
+CREATE INDEX IF NOT EXISTS idx_assessment_email_delivery_result
+ ON assessment_email_delivery_logs(result_id,status,requested_at DESC);
+
+-- Prevent cross-school, cross-year and cross-class assessment ownership.
+DO $assessment_scope_constraints$
+BEGIN
+ IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='fk_assessment_assignment_scope' AND conrelid='assessments'::regclass) THEN
+  ALTER TABLE assessments ADD CONSTRAINT fk_assessment_assignment_scope
+   FOREIGN KEY(assignment_id,school_id,teacher_id)
+   REFERENCES teacher_assignments(id,school_id,teacher_id) NOT VALID;
+ END IF;
+ IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='fk_assessment_book_school' AND conrelid='assessments'::regclass) THEN
+  ALTER TABLE assessments ADD CONSTRAINT fk_assessment_book_school
+   FOREIGN KEY(book_id,school_id) REFERENCES books(id,school_id) NOT VALID;
+ END IF;
+ IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='fk_assessment_attempt_scope' AND conrelid='assessment_attempts'::regclass) THEN
+  ALTER TABLE assessment_attempts ADD CONSTRAINT fk_assessment_attempt_scope
+   FOREIGN KEY(assessment_id,school_id,academic_year) REFERENCES assessments(id,school_id,academic_year) NOT VALID;
+ END IF;
+ IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='fk_assessment_result_scope' AND conrelid='assessment_results'::regclass) THEN
+  ALTER TABLE assessment_results ADD CONSTRAINT fk_assessment_result_scope
+   FOREIGN KEY(assessment_id,school_id,academic_year) REFERENCES assessments(id,school_id,academic_year) NOT VALID;
+ END IF;
+END $assessment_scope_constraints$;
+
+
+
 `;

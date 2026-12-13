@@ -5,7 +5,11 @@
   "type": "module",
   "scripts": {
     "start": "node src/server.js",
-    "check": "node --check src/server.js && node --check public/app.js && node --check public/classroom.js"
+    "check": "node --check src/server.js && node --check src/migrate.js && node --check src/audit.js && node --check public/app.js && node --check public/classroom.js",
+    "test": "node --test",
+    "test:integration": "node --test tests/postgres.integration.test.js",
+    "db:migrate": "node src/migrate.js",
+    "db:audit": "node src/audit.js"
   },
   "engines": {
     "node": ">=22"
