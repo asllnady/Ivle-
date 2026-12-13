@@ -535,7 +535,7 @@ CREATE INDEX IF NOT EXISTS idx_assessment_results_assessment
  ON assessment_results(assessment_id,school_id,academic_year);
 -- Existing auto-graded results remain pending until a teacher reviews them.
 ALTER TABLE assessment_results ADD COLUMN IF NOT EXISTS teacher_approved boolean NOT NULL DEFAULT false;
-ALTER TABLE assessment_results ADD COLUMN IF NOT EXISTS teacher_approved_by uuid REFERENCES users(id) ON DELETE SET NULL;
+ALTER TABLE assessment_results ADD COLUMN IF NOT EXISTS teacher_approved_by uuid REFERENCES users(id) ON DELETE RESTRICT;
 ALTER TABLE assessment_results ADD COLUMN IF NOT EXISTS teacher_approved_at timestamptz;
 DO $assessment_result_approval_check$
 BEGIN
