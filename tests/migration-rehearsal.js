@@ -28,8 +28,8 @@ try {
  ($1,$3,'Teacher','ci-teacher','test-hash','teacher'),($2,$3,'Student','ci-student','test-hash','student')`,[id.teacher,id.student,id.school]);
  await client.query(`INSERT INTO enrollments(school_id,student_id,grade,section,academic_year,status)
  VALUES($1,$2,'Grade 1','A','2026-2027','active')`,[id.school,id.student]);
- await client.query(`INSERT INTO books(id,title,subject,grade,created_by)
- VALUES($1,'Legacy book','English','Grade 1',$2)`,[id.book,id.teacher]);
+ await client.query(`INSERT INTO books(id,school_id,title,subject,grade,created_by)
+ VALUES($1,$2,'Legacy book','English','Grade 1',$3)`,[id.book,id.school,id.teacher]);
  await client.query(`INSERT INTO teacher_book_assignments(school_id,teacher_id,book_id,grade)
  VALUES($1,$2,$3,'Grade 1')`,[id.school,id.teacher,id.book]);
  await client.query(`INSERT INTO units(id,book_id,unit_number,title) VALUES($1,$2,1,'Unit 1')`,[id.unit,id.book]);
