@@ -349,6 +349,26 @@ BEGIN
     FOREIGN KEY(question_id) REFERENCES homework_questions(id) ON DELETE RESTRICT;
  END IF;
 END $learning_record_retention$;
-
+-- Per-school academic stages and ordered grade levels. Deactivate instead of deleting to preserve history.
+CREATE TABLE IF NOT EXISTS school_academic_stages (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+ school_id uuid NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+ name text NOT NULL,
+ position integer NOT NULL DEFAULT 0,
+ is_active boolean NOT NULL DEFAULT true,
+ UNIQUE(school_id,name),
+ UNIQUE(id,school_id)
+);
+CREATE TABLE IF NOT EXISTS school_grade_levels (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+ school_id uuid NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+ stage_id uuid NOT NULL,
+ name text NOT NULL,
+ position integer NOT NULL DEFAULT 0,
+ is_active boolean NOT NULL DEFAULT true,
+ UNIQUE(school_id,name),
+ FOREIGN KEY(stage_id,school_id) REFERENCES school_academic_stages(id,school_id) ON DELETE RESTRICT
+);
+CREATE INDEX IF NOT EXISTS idx_school_grade_levels_order ON school_grade_levels(school_id,is_active,stage_id,position);
 
 `;
