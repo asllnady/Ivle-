@@ -580,7 +580,7 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
       [assignmentA, bookA]
     )).rows[0].id;
     const gradeB = (await pool.query(
-      "SELECT id FROM teacher_assignment_grades WHERE assignment_id=$1 AND book_id=$2 AND grade='Grade 6' AND section='A' AND academic_year='2027-2028'",
+      "SELECT id FROM teacher_assignment_grades WHERE assignment_id=$1 AND book_id=$2 AND grade='Grade 6' AND section='A' AND academic_year='2026-2027'",
       [assignmentB, bookB]
     )).rows[0].id;
     assert.equal((await request('/api/admin/assignments/' + assignmentB + '/grades/' + gradeB + '/reactivate', schoolAdminA, 'POST')).status, 404,
