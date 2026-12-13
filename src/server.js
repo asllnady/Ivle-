@@ -119,7 +119,7 @@ app.get('/api/admin/annual-grade-report',auth,allow('school_admin'),async(req,re
 });
 app.get('/api/admin/assessments/:id/report',auth,allow('school_admin'),async(req,res)=>{
  const a=await q(`SELECT a.id,a.academic_year,a.assessment_type,a.title,a.grade,a.grade_level_id,g.name AS grade_level_name,st.name AS stage_name,a.section,a.max_score,a.delivery_mode,a.status,b.title AS book_title,u.full_name AS teacher_name
- FROM assessments a JOIN books b ON b.id=a.book_id AND b.school_id=a.school_id JOIN users u ON u.id=a.teacher_id AND u.school_id=a.school_id
+ FROM assessments a JOIN books b ON b.id=a.book_id AND b.school_id=a.school_id LEFT JOIN school_grade_levels g ON g.id=a.grade_level_id AND g.school_id=a.school_id LEFT JOIN school_academic_stages st ON st.id=g.stage_id AND st.school_id=g.school_id JOIN users u ON u.id=a.teacher_id AND u.school_id=a.school_id
  WHERE a.id=$1 AND a.school_id=$2`,[req.params.id,req.user.school_id]);
  if(!a.rowCount)return res.status(404).json({error:'assessment_not_found'});
  const students=await q(`SELECT u.id AS student_id,u.full_name,en.grade,en.section,z.score,z.max_score,z.result_source,z.feedback,z.recorded_at
