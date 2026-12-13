@@ -183,7 +183,6 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
         [student.school_id, student.id, student.grade, student.section, '2026-2027', 'active']
       );
     }
-    await pool.query("INSERT INTO enrollments(school_id,student_id,grade,section,academic_year,status) VALUES($1,$2,'Grade 6','B','2026-2027','active')", [schoolA, studentB.id]);
     const unconfiguredGradePromotion = await request('/api/admin/students/promote', schoolAdminA, 'POST', {
       from_academic_year: '2026-2027', to_academic_year: '2027-2028',
       decisions: [{ student_id: studentB.id, grade: 'Grade 99', section: 'B' }]
