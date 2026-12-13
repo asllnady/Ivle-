@@ -1,0 +1,63 @@
+import pg from 'pg';
+import { readFile } from 'node:fs/promises';
+import { schema } from '../src/schema.js';
+
+const { Pool } = pg;
+const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+const legacyPath = process.env.LEGACY_SCHEMA_FILE;
+if (!legacyPath) throw new Error('LEGACY_SCHEMA_FILE is required');
+const source = await readFile(legacyPath, 'utf8');
+const legacy = source.match(/export const schema\s*=\s*`([\s\S]*?)`;/)?.[1];
+if (!legacy) throw new Error('Cannot read legacy schema export');
+const audit = await readFile(new URL('../database/pre-migration-audit.sql', import.meta.url), 'utf8');
+const client = await pool.connect();
+const id = {
+ school:'10000000-0000-4000-8000-000000000001',
+ teacher:'20000000-0000-4000-8000-000000000001',
+ student:'20000000-0000-4000-8000-000000000002',
+ book:'30000000-0000-4000-8000-000000000001',
+ unit:'40000000-0000-4000-8000-000000000001',
+ assignment:'50000000-0000-4000-8000-000000000001',
+ mapping:'60000000-0000-4000-8000-000000000001',
+ session:'70000000-0000-4000-8000-000000000001'
+};
+try {
+ await client.query(legacy);
+ await client.query("INSERT INTO schools(id,name) VALUES($1,'CI rehearsal')",[id.school]);
+ await client.query(`INSERT INTO users(id,school_id,full_name,login_id,password_hash,role) VALUES
+ ($1,$3,'Teacher','ci-teacher','test-hash','teacher'),($2,$3,'Student','ci-student','test-hash','student')`,[id.teacher,id.student,id.school]);
+ await client.query(`INSERT INTO enrollments(school_id,student_id,grade,section,academic_year,status)
+ VALUES($1,$2,'Grade 1','A','2026-2027','active')`,[id.school,id.student]);
+ await client.query(`INSERT INTO books(id,title,subject,grade,created_by)
+ VALUES($1,'Legacy book','English','Grade 1',$2)`,[id.book,id.teacher]);
+ await client.query(`INSERT INTO teacher_book_assignments(school_id,teacher_id,book_id,grade)
+ VALUES($1,$2,$3,'Grade 1')`,[id.school,id.teacher,id.book]);
+ await client.query(`INSERT INTO units(id,book_id,unit_number,title) VALUES($1,$2,1,'Unit 1')`,[id.unit,id.book]);
+ await client.query(`INSERT INTO lessons_chunks(book_id,unit_id,lesson_title,page_number,content)
+ VALUES($1,$2,'Lesson 1',1,'Keep this legacy content')`,[id.book,id.unit]);
+ await client.query(`INSERT INTO teacher_assignments(id,school_id,teacher_id,subject)
+ VALUES($1,$2,$3,'English')`,[id.assignment,id.school,id.teacher]);
+ await client.query(`INSERT INTO teacher_assignment_grades(id,assignment_id,grade,section,book_id)
+ VALUES($1,$2,'Grade 1','A',$3)`,[id.mapping,id.assignment,id.book]);
+ await client.query(`INSERT INTO teacher_lesson_sessions(id,school_id,teacher_id,assignment_id,grade,section,book_id,unit_id,lesson_title)
+ VALUES($1,$2,$3,$4,'Grade 1','A',$5,$6,'Lesson 1')`,[id.session,id.school,id.teacher,id.assignment,id.book,id.unit]);
+ const audited=await client.query(audit);
+ const sets=Array.isArray(audited)?audited.filter(x=>x.command==='SELECT'):[audited];
+ if (sets.slice(1).some(x=>x.rowCount>0)) throw new Error('Seeded legacy data has pre-migration audit findings: '+JSON.stringify(sets.slice(1).map(x=>x.rows)));
+ await client.query('BEGIN');
+ await client.query(schema);
+ await client.query('COMMIT');
+ const check=await client.query(`SELECT b.school_id,
+ (SELECT count(*)::int FROM units WHERE book_id=b.id) units,
+ (SELECT count(*)::int FROM lessons_chunks WHERE book_id=b.id) lessons,
+ (SELECT count(*)::int FROM teacher_book_assignments WHERE book_id=b.id) old_assignments,
+ (SELECT count(*)::int FROM teacher_assignment_grades WHERE book_id=b.id) mappings
+ FROM books b WHERE b.id=$1`,[id.book]);
+ const row=check.rows[0];
+ if (!row || row.school_id!==id.school || row.units!==1 || row.lessons!==1 || row.old_assignments!==1 || row.mappings!==1)
+  throw new Error('Legacy data preservation/backfill check failed: '+JSON.stringify(row));
+ process.stdout.write('Legacy migration rehearsal passed: audit clean; school ownership backfilled; book, unit, lesson and assignment data preserved.\n');
+} catch(e) {
+ try { await client.query('ROLLBACK'); } catch {}
+ throw e;
+} finally { client.release(); await pool.end(); }
