@@ -688,8 +688,8 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     } catch (error) {
       studentHardDeleteError = error;
     }
-    assert.equal(studentHardDeleteError?.code, '23503',
-      'hard deletion of a student with conversation history is restricted');
+    assert.equal(studentHardDeleteError?.code, '23514',
+      'hard deletion of any user account is blocked; accounts must be deactivated');
     const retainedConversationHistory = await pool.query(
       'SELECT c.id, COUNT(m.id)::int AS message_count FROM lesson_conversations c LEFT JOIN lesson_messages m ON m.conversation_id=c.id WHERE c.id=$1 GROUP BY c.id',
       [sent.data.conversation_id]
