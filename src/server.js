@@ -6,7 +6,6 @@ import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import pg from 'pg';
 import { randomInt, randomUUID } from 'node:crypto';
-import {schema} from './schema.js';
 const {Pool}=pg;
 const app=express(); app.use(helmet({contentSecurityPolicy:false})); app.use(cors()); app.use(express.json({limit:'8mb'}));
 const pool=new Pool({connectionString:process.env.DATABASE_URL,ssl:process.env.DATABASE_URL?.includes('localhost')?false:{rejectUnauthorized:false}});
@@ -93,7 +92,7 @@ app.get('/api/admin/assessments/:id/report',auth,allow('school_admin'),async(req
  ORDER BY u.full_name`,[req.params.id,req.user.school_id,a.rows[0].academic_year,a.rows[0].grade,a.rows[0].section]);
  res.json({assessment:a.rows[0],students:students.rows});
 });
-async function init(){if(!process.env.DATABASE_URL||!process.env.JWT_SECRET)throw new Error('DATABASE_URL and JWT_SECRET are required');await q(schema);if(process.env.INITIAL_ADMIN_ID&&process.env.INITIAL_ADMIN_PIN){const x=await q('SELECT id FROM users WHERE login_id=$1',[process.env.INITIAL_ADMIN_ID]);if(!x.rowCount){const hash=await bcrypt.hash(process.env.INITIAL_ADMIN_PIN,12);await q("INSERT INTO users(full_name,login_id,password_hash,role,school_id,must_change_password) VALUES('مدير التطبيق',$1,$2,'super_admin',NULL,true)",[process.env.INITIAL_ADMIN_ID,hash]);}}}
+async function init(){if(!process.env.DATABASE_URL||!process.env.JWT_SECRET)throw new Error('DATABASE_URL and JWT_SECRET are required');const schemaState=await q("SELECT to_regclass('public.users') AS users_table,to_regclass('public.assessments') AS assessments_table");if(!schemaState.rows[0]?.users_table||!schemaState.rows[0]?.assessments_table)throw new Error('Database schema is not initialized. Run npm run db:migrate before starting the server.');if(process.env.INITIAL_ADMIN_ID&&process.env.INITIAL_ADMIN_PIN){const x=await q('SELECT id FROM users WHERE login_id=$1',[process.env.INITIAL_ADMIN_ID]);if(!x.rowCount){const hash=await bcrypt.hash(process.env.INITIAL_ADMIN_PIN,12);await q("INSERT INTO users(full_name,login_id,password_hash,role,school_id,must_change_password) VALUES('مدير التطبيق',$1,$2,'super_admin',NULL,true)",[process.env.INITIAL_ADMIN_ID,hash]);}}}
 app.get('/health',async(_req,res)=>{try{await q('SELECT 1');res.json({ok:true,service:'unified-learning-platform'})}catch{res.status(503).json({ok:false})}});
 app.get('/api/openapi.json',(_req,res)=>res.json(openapi));
 app.use('/api/docs',(req,res)=>res.sendFile(new URL('../public/docs.html',import.meta.url).pathname));
