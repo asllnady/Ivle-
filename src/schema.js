@@ -19,13 +19,12 @@ CREATE TABLE IF NOT EXISTS users (id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
 CREATE INDEX IF NOT EXISTS idx_users_school_role ON users(school_id, role);
 -- User accounts are deactivated, never hard-deleted, to preserve enrollments and academic history.
 CREATE OR REPLACE FUNCTION prevent_user_hard_delete()
-RETURNS trigger LANGUAGE plpgsql AS $
-
+RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
  RAISE EXCEPTION 'user_hard_delete_forbidden: deactivate the account instead'
   USING ERRCODE = '23514';
 END;
-$;
+$$;
 DROP TRIGGER IF EXISTS trg_prevent_user_hard_delete ON users;
 CREATE TRIGGER trg_prevent_user_hard_delete
  BEFORE DELETE ON users
