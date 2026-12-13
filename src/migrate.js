@@ -20,10 +20,10 @@ try {
   await client.query('BEGIN');
   await client.query(schema);
   await client.query('COMMIT');
-  process.stdout.write('Database schema migration completed successfully.\\n');
+  process.stdout.write('Database schema migration completed successfully.\n');
 } catch (error) {
   await client.query('ROLLBACK');
-  process.stderr.write('Database schema migration failed; transaction rolled back.\\n');
+  process.stderr.write('Database schema migration failed; transaction rolled back.\n');
   throw error;
 } finally {
   client.release();
