@@ -539,7 +539,15 @@ BEGIN
  END IF;
  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='fk_assessment_book_school' AND conrelid='assessments'::regclass) THEN
   ALTER TABLE assessments ADD CONSTRAINT fk_assessment_book_school
-   FOREIGN KEY(book_id) REFERENCES books(id) NOT VALID;
+   FOREIGN KEY(book_id,school_id) REFERENCES books(id,school_id) NOT VALID;
+ END IF;
+ IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='fk_assessment_attempt_scope' AND conrelid='assessment_attempts'::regclass) THEN
+  ALTER TABLE assessment_attempts ADD CONSTRAINT fk_assessment_attempt_scope
+   FOREIGN KEY(assessment_id,school_id,academic_year) REFERENCES assessments(id,school_id,academic_year) NOT VALID;
+ END IF;
+ IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='fk_assessment_result_scope' AND conrelid='assessment_results'::regclass) THEN
+  ALTER TABLE assessment_results ADD CONSTRAINT fk_assessment_result_scope
+   FOREIGN KEY(assessment_id,school_id,academic_year) REFERENCES assessments(id,school_id,academic_year) NOT VALID;
  END IF;
 END $assessment_scope_constraints$;
 
