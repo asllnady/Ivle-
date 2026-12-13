@@ -8,7 +8,7 @@ import pg from 'pg';
 import { randomInt, randomUUID } from 'node:crypto';
 const {Pool}=pg;
 const app=express(); app.use(helmet({contentSecurityPolicy:false})); app.use(cors()); app.use(express.json({limit:'8mb'}));
-const pool=new Pool({connectionString:process.env.DATABASE_URL,ssl:process.env.DATABASE_URL?.includes('localhost')?false:{rejectUnauthorized:false}});
+const pool=new Pool({connectionString:process.env.DATABASE_URL,ssl:process.env.DATABASE_URL?.includes('localhost')?false:{rejectUnauthorized:true}});
 const q=(sql,params=[])=>pool.query(sql,params);
 const pin=()=>String(randomInt(100000,1000000));
 const tokenFor=u=>jwt.sign({sub:u.id,role:u.role,school_id:u.school_id,grade:u.grade||null,section:u.section||null,must_change_password:!!u.must_change_password},process.env.JWT_SECRET,{expiresIn:'12h',issuer:'unified-learning-platform'});
