@@ -311,6 +311,10 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
 
     // School-admin assessment report routes are scoped by school and retain the
     // student's result against the enrollment year in which the assessment ran.
+    await pool.query(
+      "INSERT INTO enrollments(school_id,student_id,grade,section,academic_year,status) VALUES($1,$2,'Grade 6','A','2026-2027','completed'),($1,$2,'Grade 7','C','2027-2028','active')",
+      [schoolA, studentA.id]
+    );
     const reportAssessment = (await pool.query(
       "INSERT INTO assessments(school_id,academic_year,teacher_id,assignment_id,book_id,grade,section,assessment_type,title,delivery_mode,max_score,status) VALUES($1,'2027-2028',$2,$3,$4,'Grade 6','A','monthly','Admin report current-year test','paper',20,'published') RETURNING id",
       [schoolA, teacherA.id, assignmentA, bookA]
