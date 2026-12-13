@@ -9,7 +9,8 @@ if (!process.env.DATABASE_URL) {
 }
 
 const auditSql = await readFile(new URL('../database/pre-migration-audit.sql', import.meta.url), 'utf8');
-if (!/^\s*BEGIN TRANSACTION READ ONLY;/i.test(auditSql) || !/ROLLBACK;\s*$/i.test(auditSql)) {
+const auditWithoutComments = auditSql.replace(/^\s*--.*$/gm, '').trimStart();
+if (!/^BEGIN TRANSACTION READ ONLY;/i.test(auditWithoutComments) || !/ROLLBACK;\s*$/i.test(auditWithoutComments)) {
   throw new Error('Refusing to run: audit SQL must begin READ ONLY and end with ROLLBACK.');
 }
 if (/^\s*(INSERT|UPDATE|DELETE|ALTER|CREATE|DROP|TRUNCATE|GRANT|REVOKE)\b/im.test(auditSql)) {
