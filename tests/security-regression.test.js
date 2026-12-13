@@ -132,7 +132,7 @@ test('teacher homework review is limited to the owning school, teacher, and acti
 test('teacher submission reads enforce active assignment and exact active student enrollment in the data query', () => {
   const line = route('get', '/api/teacher/homework/:id/submissions');
   for (const condition of [
-    'hs.school_id=h.school_id',
+    'h.school_id=hs.school_id',
     "u.role='student'",
     'u.is_active=true',
     'en.school_id=hs.school_id',
