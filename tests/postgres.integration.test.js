@@ -131,6 +131,24 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     const basicFirst = savedStructure.data.stages.find(s => s.name === 'Basic').grades[0];
     const preparatoryFirst = savedStructure.data.stages.find(s => s.name === 'Preparatory').grades[0];
     const secondaryFirst = savedStructure.data.stages.find(s => s.name === 'Secondary').grades[0];
+    const ambiguousStageStudent = await request('/api/users', schoolAdminA, 'POST', {
+      full_name: 'Ambiguous Grade Student', login_id: 'ambiguous-' + randomUUID(),
+      role: 'student', grade: basicFirst.name, section: 'T'
+    });
+    assert.equal(ambiguousStageStudent.status, 400, 'student creation requires stage identity when a grade label repeats');
+    assert.equal(ambiguousStageStudent.data.error, 'grade_level_required_for_repeated_grade_name');
+    const explicitStageStudent = await request('/api/users', schoolAdminA, 'POST', {
+      full_name: 'Explicit Stage Student', login_id: 'explicit-stage-' + randomUUID(),
+      role: 'student', grade: basicFirst.name, grade_level_id: basicFirst.id, section: 'T'
+    });
+    assert.equal(explicitStageStudent.status, 201, 'student creation accepts an explicit grade-level ID');
+    const explicitStageEnrollment = await pool.query(
+      'SELECT grade_level_id,stage_name FROM enrollments WHERE student_id=$1',
+      [explicitStageStudent.data.id]
+    );
+    assert.deepEqual([explicitStageEnrollment.rows[0].grade_level_id, explicitStageEnrollment.rows[0].stage_name], [basicFirst.id, 'Basic']);
+    await pool.query("UPDATE enrollments SET status='completed' WHERE student_id=$1", [explicitStageStudent.data.id]);
+
     const stageBook = async (subject, level, title) => (await pool.query(
       'INSERT INTO books(school_id,title,subject,grade,grade_level_id,created_by) VALUES($1,$2,$3,$4,$5,$6) RETURNING id',
       [schoolA, title + ' ' + randomUUID(), subject, level.name, level.id, schoolAdminA.id]
