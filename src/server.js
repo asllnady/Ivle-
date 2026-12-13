@@ -37,7 +37,7 @@ app.get('/api/admin/annual-grade-report',auth,allow('school_admin'),async(req,re
  const year=String(req.query.academic_year||'').trim();
  const grade=String(req.query.grade||'').trim();
  const section=String(req.query.section||'').trim();
- if(year&&!/^\\d{4}-\\d{4}$/.test(year))return res.status(400).json({error:'invalid_academic_year'});
+ if(year&&!/^\d{4}-\d{4}$/.test(year))return res.status(400).json({error:'invalid_academic_year'});
  const current=await q('SELECT academic_year FROM school_academic_year_settings WHERE school_id=$1',[req.user.school_id]);
  const selectedYear=year||current.rows[0]?.academic_year||'2026-2027';
  const rows=await q(`SELECT en.student_id,u.full_name,en.grade,en.section,b.id AS book_id,b.title AS book_title,
