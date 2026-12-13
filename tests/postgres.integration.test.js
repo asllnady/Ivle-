@@ -268,6 +268,34 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
       title: 'Must not be created after revocation', status: 'published',
       questions: [{ question_text: 'Unauthorized homework' }]
     })).status, 404, 'teacher cannot create homework after assignment revocation');
+    const gradeA = (await pool.query(
+      "SELECT id FROM teacher_assignment_grades WHERE assignment_id=$1 AND book_id=$2 AND grade='Grade 6' AND section='A'",
+      [assignmentA, bookA]
+    )).rows[0].id;
+    const gradeB = (await pool.query(
+      "SELECT id FROM teacher_assignment_grades WHERE assignment_id=$1 AND book_id=$2 AND grade='Grade 6' AND section='A'",
+      [assignmentB, bookB]
+    )).rows[0].id;
+    assert.equal((await request('/api/admin/assignments/' + assignmentB + '/grades/' + gradeB + '/reactivate', schoolAdminA, 'POST')).status, 404,
+      'school admin cannot reactivate an assignment from another school');
+    assert.equal((await request('/api/admin/assignments/' + assignmentA + '/grades/' + gradeA + '/reactivate', teacherA, 'POST')).status, 403,
+      'teacher cannot reactivate grade assignments');
+    const reactivated = await request('/api/admin/assignments/' + assignmentA + '/grades/' + gradeA + '/reactivate', schoolAdminA, 'POST');
+    assert.equal(reactivated.status, 200, 'school admin can reactivate the exact grade/section assignment');
+    const teacherAssignmentsAfterRestore = await request('/api/teacher/assignments', teacherA);
+    assert.equal(teacherAssignmentsAfterRestore.status, 200);
+    assert.ok(teacherAssignmentsAfterRestore.data.some(x => x.assignment_id === assignmentA && x.grade === 'Grade 6' && x.section === 'A'),
+      'reactivated assignment becomes available to its teacher again');
+    const studentLessonsAfterRestore = await request('/api/student/lessons', studentA);
+    assert.equal(studentLessonsAfterRestore.status, 200);
+    assert.ok(studentLessonsAfterRestore.data.some(x => x.id === lessonA),
+      'students in the exact section regain access after reactivation');
+    assert.equal((await request('/api/student/lessons', studentB)).data.some(x => x.id === lessonA), false,
+      'reactivation does not grant the lesson to another section');
+    const adminAssignments = await request('/api/admin/assignments', schoolAdminA);
+    assert.equal(adminAssignments.status, 200);
+    assert.equal(adminAssignments.data.find(x => x.grade_link_id === gradeA).grade_status, 'active',
+      'admin assignment list reflects the restored active state');
   } finally {
     if (enrollmentFailureTrigger && enrollmentFailureFunction) {
       await pool.query(`DROP TRIGGER IF EXISTS ${enrollmentFailureTrigger} ON enrollments`).catch(() => {});
