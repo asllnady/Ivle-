@@ -418,5 +418,131 @@ CREATE TRIGGER trg_lesson_session_academic_year BEFORE INSERT ON teacher_lesson_
 FOR EACH ROW EXECUTE FUNCTION set_lesson_session_academic_year();
 
 
+-- Independent assessment system: monthly, midterm and end-of-year exams.
+-- Assessment records are year-scoped and retained as academic history.
+CREATE TABLE IF NOT EXISTS assessments (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+ school_id uuid NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+ academic_year text NOT NULL,
+ teacher_id uuid NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+ assignment_id uuid NOT NULL REFERENCES teacher_assignments(id) ON DELETE RESTRICT,
+ book_id uuid NOT NULL REFERENCES books(id) ON DELETE RESTRICT,
+ grade text NOT NULL,
+ section text,
+ assessment_type text NOT NULL CHECK(assessment_type IN ('monthly','midterm','final')),
+ period_label text NOT NULL DEFAULT '',
+ term text NOT NULL DEFAULT '',
+ title text NOT NULL CHECK(length(trim(title)) BETWEEN 1 AND 240),
+ instructions text NOT NULL DEFAULT '',
+ delivery_mode text NOT NULL DEFAULT 'online' CHECK(delivery_mode IN ('online','paper','both')),
+ duration_minutes integer CHECK(duration_minutes IS NULL OR duration_minutes BETWEEN 1 AND 600),
+ max_score numeric(8,2) NOT NULL DEFAULT 100 CHECK(max_score > 0),
+ max_attempts integer NOT NULL DEFAULT 1 CHECK(max_attempts BETWEEN 1 AND 10),
+ starts_at timestamptz,
+ ends_at timestamptz,
+ status text NOT NULL DEFAULT 'draft' CHECK(status IN ('draft','published','closed','archived')),
+ created_at timestamptz NOT NULL DEFAULT now(),
+ updated_at timestamptz NOT NULL DEFAULT now(),
+ CHECK(ends_at IS NULL OR starts_at IS NULL OR ends_at > starts_at),
+ UNIQUE(id,school_id,academic_year)
+);
+CREATE INDEX IF NOT EXISTS idx_assessments_school_year_scope
+ ON assessments(school_id,academic_year,grade,section,assessment_type,status);
+CREATE INDEX IF NOT EXISTS idx_assessments_teacher_year
+ ON assessments(school_id,teacher_id,academic_year,status,created_at DESC);
+
+CREATE TABLE IF NOT EXISTS assessment_questions (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+ assessment_id uuid NOT NULL REFERENCES assessments(id) ON DELETE RESTRICT,
+ question_text text NOT NULL CHECK(length(trim(question_text)) BETWEEN 1 AND 5000),
+ question_type text NOT NULL CHECK(question_type IN ('multiple_choice','true_false','short_answer','essay')),
+ options jsonb NOT NULL DEFAULT '[]'::jsonb CHECK(jsonb_typeof(options)='array'),
+ correct_answer text,
+ points numeric(8,2) NOT NULL CHECK(points > 0),
+ position integer NOT NULL CHECK(position > 0),
+ created_at timestamptz NOT NULL DEFAULT now(),
+ UNIQUE(assessment_id,position)
+);
+CREATE INDEX IF NOT EXISTS idx_assessment_questions_order
+ ON assessment_questions(assessment_id,position);
+
+CREATE TABLE IF NOT EXISTS assessment_attempts (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+ assessment_id uuid NOT NULL REFERENCES assessments(id) ON DELETE RESTRICT,
+ school_id uuid NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+ academic_year text NOT NULL,
+ student_id uuid NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+ attempt_number integer NOT NULL CHECK(attempt_number BETWEEN 1 AND 10),
+ status text NOT NULL DEFAULT 'in_progress' CHECK(status IN ('in_progress','submitted','graded','voided')),
+ started_at timestamptz NOT NULL DEFAULT now(),
+ submitted_at timestamptz,
+ score numeric(8,2),
+ graded_by uuid REFERENCES users(id) ON DELETE SET NULL,
+ graded_at timestamptz,
+ feedback text NOT NULL DEFAULT '',
+ UNIQUE(assessment_id,student_id,attempt_number),
+ UNIQUE(id,assessment_id,student_id),
+ CHECK(score IS NULL OR score >= 0)
+);
+CREATE INDEX IF NOT EXISTS idx_assessment_attempts_student_year
+ ON assessment_attempts(school_id,student_id,academic_year,started_at DESC);
+CREATE INDEX IF NOT EXISTS idx_assessment_attempts_assessment
+ ON assessment_attempts(assessment_id,status,submitted_at);
+
+CREATE TABLE IF NOT EXISTS assessment_answers (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+ attempt_id uuid NOT NULL REFERENCES assessment_attempts(id) ON DELETE RESTRICT,
+ question_id uuid NOT NULL REFERENCES assessment_questions(id) ON DELETE RESTRICT,
+ answer_text text NOT NULL DEFAULT '',
+ awarded_points numeric(8,2) CHECK(awarded_points IS NULL OR awarded_points >= 0),
+ feedback text NOT NULL DEFAULT '',
+ graded_by uuid REFERENCES users(id) ON DELETE SET NULL,
+ graded_at timestamptz,
+ created_at timestamptz NOT NULL DEFAULT now(),
+ updated_at timestamptz NOT NULL DEFAULT now(),
+ UNIQUE(attempt_id,question_id)
+);
+CREATE INDEX IF NOT EXISTS idx_assessment_answers_attempt
+ ON assessment_answers(attempt_id);
+
+-- One published result per student and assessment. Paper marks and approved
+-- online results share this ledger while attempts and answers remain separate.
+CREATE TABLE IF NOT EXISTS assessment_results (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+ assessment_id uuid NOT NULL REFERENCES assessments(id) ON DELETE RESTRICT,
+ school_id uuid NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+ academic_year text NOT NULL,
+ student_id uuid NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+ attempt_id uuid REFERENCES assessment_attempts(id) ON DELETE RESTRICT,
+ result_source text NOT NULL CHECK(result_source IN ('online','paper')),
+ score numeric(8,2) NOT NULL CHECK(score >= 0),
+ max_score numeric(8,2) NOT NULL CHECK(max_score > 0 AND score <= max_score),
+ feedback text NOT NULL DEFAULT '',
+ recorded_by uuid NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+ recorded_at timestamptz NOT NULL DEFAULT now(),
+ updated_at timestamptz NOT NULL DEFAULT now(),
+ UNIQUE(assessment_id,student_id),
+ CHECK((result_source='online' AND attempt_id IS NOT NULL) OR (result_source='paper' AND attempt_id IS NULL))
+);
+CREATE INDEX IF NOT EXISTS idx_assessment_results_student_year
+ ON assessment_results(school_id,student_id,academic_year,recorded_at DESC);
+CREATE INDEX IF NOT EXISTS idx_assessment_results_assessment
+ ON assessment_results(assessment_id,school_id,academic_year);
+
+-- Prevent cross-school, cross-year and cross-class assessment ownership.
+DO $assessment_scope_constraints$
+BEGIN
+ IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='fk_assessment_assignment_scope' AND conrelid='assessments'::regclass) THEN
+  ALTER TABLE assessments ADD CONSTRAINT fk_assessment_assignment_scope
+   FOREIGN KEY(assignment_id,school_id,teacher_id)
+   REFERENCES teacher_assignments(id,school_id,teacher_id) NOT VALID;
+ END IF;
+ IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='fk_assessment_book_school' AND conrelid='assessments'::regclass) THEN
+  ALTER TABLE assessments ADD CONSTRAINT fk_assessment_book_school
+   FOREIGN KEY(book_id) REFERENCES books(id) NOT VALID;
+ END IF;
+END $assessment_scope_constraints$;
+
+
 
 `;
