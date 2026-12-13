@@ -243,7 +243,7 @@ app.post('/api/teacher/assignments',auth,allow('school_admin'),async(req,res)=>{
      const gradeLevelId=g.grade_level_id||b?.resolved_grade_level_id;
      if(!b||!gradeLevelId||!g.grade||String(b.grade)!==String(g.grade))throw Object.assign(new Error('grade_level_required_or_book_mismatch'),{status:400});
      const level=await client.query(`SELECT gl.id,gl.name,gl.stage_id FROM school_grade_levels gl JOIN school_academic_stages st ON st.id=gl.stage_id AND st.school_id=gl.school_id WHERE gl.id=$1 AND gl.school_id=$2 AND gl.is_active=true AND st.is_active=true`,[gradeLevelId,req.user.school_id]);
-     if(!level.rowCount||String(level.rows[0].name)!==String(g.grade)|| (b.resolved_grade_level_id&&b.resolved_grade_level_id!==gradeLevelId))throw Object.assign(new Error('invalid_grade_level_for_book'),{status:400});
+     if(!level.rowCount||String(level.rows[0].name)!==String(g.grade)||!b.resolved_grade_level_id||b.resolved_grade_level_id!==gradeLevelId)throw Object.assign(new Error('invalid_grade_level_for_book'),{status:400});
      const identity=[subject,gradeLevelId,g.book_id,String(g.section||'')].join('|');
      if(seen.has(identity))throw Object.assign(new Error('duplicate_assignment_in_request'),{status:400});
      seen.add(identity);
