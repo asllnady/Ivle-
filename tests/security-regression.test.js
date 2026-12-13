@@ -145,6 +145,14 @@ test('teacher submission reads enforce active assignment and exact active studen
     'ag.book_id=s.book_id'
   ]) assert.ok(line.includes(condition), `submission read scope missing: ${condition}`);
 });
+ 
+test('homework creation locks active assignment rows inside the insert transaction', () => {
+  const line = route('post', '/api/teacher/lessons/:id/homework');
+  assert.ok(line.includes("BEGIN"));
+  assert.ok(line.includes("FOR SHARE OF ta,ag"));
+  assert.ok(line.indexOf('BEGIN') < line.indexOf('FOR SHARE OF ta,ag'));
+  assert.ok(line.indexOf('FOR SHARE OF ta,ag') < line.indexOf('INSERT INTO lesson_homework'));
+});
 
 
 test('legacy books receive an unambiguous school owner before the not-null migration', () => {
