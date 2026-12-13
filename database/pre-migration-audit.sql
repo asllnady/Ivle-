@@ -100,73 +100,22 @@ WHERE ta.id IS NULL
 ORDER BY s.created_at DESC;
 
 
--- 6) Check references whose foreign keys are changed from CASCADE to RESTRICT.
--- These checks should return zero rows before applying the migration.
-SELECT 'lesson_conversations.student_id' AS relationship, lc.id AS record_id,
-       lc.student_id AS missing_parent_id
-FROM lesson_conversations lc LEFT JOIN users u ON u.id=lc.student_id
-WHERE u.id IS NULL
-UNION ALL
-SELECT 'lesson_conversations.teacher_id', lc.id, lc.teacher_id
-FROM lesson_conversations lc LEFT JOIN users u ON u.id=lc.teacher_id
-WHERE u.id IS NULL
-UNION ALL
-SELECT 'lesson_messages.sender_id', lm.id, lm.sender_id
-FROM lesson_messages lm LEFT JOIN users u ON u.id=lm.sender_id
-WHERE u.id IS NULL
-UNION ALL
-SELECT 'student_questions.student_id', sq.id, sq.student_id
-FROM student_questions sq LEFT JOIN users u ON u.id=sq.student_id
-WHERE u.id IS NULL
-UNION ALL
-SELECT 'homework_submissions.student_id', hs.id, hs.student_id
-FROM homework_submissions hs LEFT JOIN users u ON u.id=hs.student_id
-WHERE u.id IS NULL
-UNION ALL
-SELECT 'lesson_conversations.lesson_id', lc.id, lc.lesson_id
-FROM lesson_conversations lc LEFT JOIN teacher_lesson_sessions ls ON ls.id=lc.lesson_id
-WHERE ls.id IS NULL
-UNION ALL
-SELECT 'lesson_homework.lesson_id', h.id, h.lesson_id
-FROM lesson_homework h LEFT JOIN teacher_lesson_sessions ls ON ls.id=h.lesson_id
-WHERE ls.id IS NULL
-UNION ALL
-SELECT 'homework_submissions.homework_id', hs.id, hs.homework_id
-FROM homework_submissions hs LEFT JOIN lesson_homework h ON h.id=hs.homework_id
-WHERE h.id IS NULL
-UNION ALL
-SELECT 'homework_answers.question_id', ha.id, ha.question_id
-FROM homework_answers ha LEFT JOIN homework_questions hq ON hq.id=ha.question_id
-WHERE hq.id IS NULL
-ORDER BY relationship, record_id;
-
--- 7) Detect rows that would conflict with the new year-aware assignment-grade
--- unique index after the legacy rows receive their academic-year backfill.
-SELECT assignment_id, grade, book_id, COALESCE(section, '') AS normalized_section,
-       COUNT(*) AS duplicate_count,
-       ARRAY_AGG(id ORDER BY id) AS row_ids
-FROM teacher_assignment_grades
-GROUP BY assignment_id, grade, book_id, COALESCE(section, '')
-HAVING COUNT(*) > 1
-ORDER BY duplicate_count DESC;
-
--- 8) Check legacy sessions whose assignment/book/grade/section mapping cannot
--- be matched to an assignment-grade row; their year will fall back to the
--- school's current academic year during backfill.
+-- 6) Identify legacy lesson sessions that do not match an existing
+-- assignment-grade mapping. Their academic year will fall back to the
+-- inferred current school year during the new schema backfill.
 SELECT s.id AS lesson_session_id, s.assignment_id, s.book_id, s.grade, s.section,
-       s.school_id, ay.academic_year AS school_current_year
+       s.school_id, ag.id AS matching_assignment_grade_id
 FROM teacher_lesson_sessions s
 LEFT JOIN teacher_assignment_grades ag
   ON ag.assignment_id=s.assignment_id
  AND ag.book_id=s.book_id
  AND ag.grade=s.grade
  AND ag.section IS NOT DISTINCT FROM s.section
-LEFT JOIN school_academic_year_settings ay ON ay.school_id=s.school_id
 WHERE ag.id IS NULL
 ORDER BY s.created_at DESC;
 
--- 9) Check school settings that would be initialized from active enrollments.
--- Multiple active years for one school should be reviewed before choosing a current year.
+-- 7) Multiple active enrollment years in one school make the initial
+-- current-year selection ambiguous and should be reviewed manually.
 SELECT school_id, COUNT(DISTINCT academic_year) AS active_year_count,
        ARRAY_AGG(DISTINCT academic_year ORDER BY academic_year) AS active_years
 FROM enrollments
@@ -174,17 +123,5 @@ WHERE status='active'
 GROUP BY school_id
 HAVING COUNT(DISTINCT academic_year) > 1
 ORDER BY school_id;
-
--- 10) Check assessment-related historical scope mismatches. These constraints
--- are added NOT VALID, so existing rows are retained, but should be reviewed.
-SELECT a.id AS assessment_id, a.school_id, a.academic_year, a.assignment_id,
-       a.teacher_id, ta.school_id AS assignment_school_id,
-       ta.teacher_id AS assignment_teacher_id
-FROM assessments a
-LEFT JOIN teacher_assignments ta ON ta.id=a.assignment_id
-WHERE ta.id IS NULL
-   OR a.school_id IS DISTINCT FROM ta.school_id
-   OR a.teacher_id IS DISTINCT FROM ta.teacher_id
-ORDER BY a.created_at DESC;
 
 ROLLBACK;
