@@ -42,7 +42,7 @@ app.put('/api/admin/assessments/:id/email-release',auth,allow('school_admin'),as
  if(!assessment.rowCount)return res.status(404).json({error:'assessment_not_found'});
  if(!['midterm','final'].includes(assessment.rows[0].assessment_type))return res.status(409).json({error:'email_release_only_for_midterm_and_final'});
  const saved=await q(`INSERT INTO assessment_email_releases(assessment_id,school_id,approved,approved_by,approved_at,updated_at)
- VALUES($1,$2,$3,CASE WHEN $3 THEN $4 ELSE NULL END,CASE WHEN $3 THEN now() ELSE NULL END,now())
+ VALUES($1,$2,$3,CASE WHEN $3 THEN $4::uuid ELSE NULL::uuid END,CASE WHEN $3 THEN now() ELSE NULL END,now())
  ON CONFLICT(assessment_id) DO UPDATE SET approved=EXCLUDED.approved,approved_by=EXCLUDED.approved_by,approved_at=EXCLUDED.approved_at,updated_at=now()
  WHERE assessment_email_releases.school_id=EXCLUDED.school_id
  RETURNING assessment_id,approved,approved_by,approved_at,updated_at`,[req.params.id,req.user.school_id,approved,req.user.sub]);
