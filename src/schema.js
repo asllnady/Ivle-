@@ -522,7 +522,7 @@ CREATE TABLE IF NOT EXISTS assessment_results (
  feedback text NOT NULL DEFAULT '',
  recorded_by uuid NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
  teacher_approved boolean NOT NULL DEFAULT false,
- teacher_approved_by uuid REFERENCES users(id) ON DELETE SET NULL,
+ teacher_approved_by uuid REFERENCES users(id) ON DELETE RESTRICT,
  teacher_approved_at timestamptz,
  recorded_at timestamptz NOT NULL DEFAULT now(),
  updated_at timestamptz NOT NULL DEFAULT now(),

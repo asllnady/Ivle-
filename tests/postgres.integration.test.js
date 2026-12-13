@@ -410,8 +410,8 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
       [schoolA, teacherA.id, assignmentA, bookA]
     )).rows[0].id;
     await pool.query(
-      "INSERT INTO assessment_results(assessment_id,school_id,academic_year,student_id,result_source,score,max_score,recorded_by,feedback) VALUES($1,$2,'2026-2027',$3,'paper',16,20,$4,'Historical monthly result')",
-      [extraHistoricalMonthly, schoolA, studentA.id, schoolAdminA.id]
+      "INSERT INTO assessment_results(assessment_id,school_id,academic_year,student_id,result_source,score,max_score,recorded_by,feedback,teacher_approved,teacher_approved_by,teacher_approved_at) VALUES($1,$2,'2026-2027',$3,'paper',16,20,$4,'Historical monthly result',true,$5,now())",
+      [extraHistoricalMonthly, schoolA, studentA.id, schoolAdminA.id, teacherA.id]
     );
     const annualReport = await request('/api/admin/annual-grade-report?academic_year=2026-2027&grade=Grade%206&section=A', schoolAdminA);
     assert.equal(annualReport.status, 200, 'school admin can open the annual grade report for a selected historical year and class');
@@ -462,7 +462,7 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
       'SELECT score,recorded_by,feedback,teacher_approved,teacher_approved_by FROM assessment_results WHERE assessment_id=$1 AND student_id=$2',
       [reportAssessment, studentA.id]
     );
-    assert.deepEqual([paperResultAfterUpdate.rows[0].score, paperResultAfterUpdate.rows[0].recorded_by, paperResultAfterUpdate.rows[0].feedback],
+    assert.deepEqual([paperResultAfterUpdate.rows[0].score, paperResultAfterUpdate.rows[0].recorded_by, paperResultAfterUpdate.rows[0].feedback, paperResultAfterUpdate.rows[0].teacher_approved, paperResultAfterUpdate.rows[0].teacher_approved_by],
       ['19.00', teacherA.id, 'Verified paper score update', true, teacherA.id],
       'paper result updates are attributed to the authorized teacher');
 
@@ -497,7 +497,7 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
       'SELECT score,result_source,recorded_by,teacher_approved,teacher_approved_by FROM assessment_results WHERE assessment_id=$1 AND student_id=$2',
       [essayAssessment, studentA.id]
     );
-    assert.deepEqual([essayResult.rows[0].score,essayResult.rows[0].result_source,essayResult.rows[0].recorded_by],
+    assert.deepEqual([essayResult.rows[0].score,essayResult.rows[0].result_source,essayResult.rows[0].recorded_by,essayResult.rows[0].teacher_approved,essayResult.rows[0].teacher_approved_by],
       ['8.00','online',teacherA.id,true,teacherA.id], 'graded online result is preserved and approved by the teacher in the assessment results ledger');
 
     // Online assessment security: hide question content before opening, keep
