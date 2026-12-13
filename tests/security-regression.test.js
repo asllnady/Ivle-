@@ -60,6 +60,15 @@ test('teacher lesson, schedule and homework operations are restricted to the sch
     'teacher cannot delete notes from lessons in a previous academic year');
 });
 
+
+test('teacher curriculum and unit creation require a current-year assignment', () => {
+  const currentYearJoin = 'JOIN school_academic_year_settings ay ON ay.school_id=ta.school_id AND ay.academic_year=ag.academic_year';
+  for (const [method, path] of [
+    ['put', '/api/teacher/curriculum'],
+    ['post', '/api/teacher/assignments/:id/units']
+  ]) assert.ok(route(method, path).includes(currentYearJoin), `current-year assignment scope missing in ${method.toUpperCase()} ${path}`);
+});
+
 test('legacy AI endpoints and school-admin unit mutation routes stay disabled', () => {
   for (const path of [
     '/api/student/chat',
