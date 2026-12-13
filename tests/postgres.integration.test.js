@@ -143,6 +143,11 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
       role: 'student', grade: 'Grade 7', section: 'C'
     });
     assert.equal(repeatStudent.status, 201);
+    await pool.query('UPDATE users SET is_active=false WHERE id=$1', [repeatStudent.data.id]);
+    const rosterWithInactive = await request('/api/admin/students/promotion-roster?academic_year=2026-2027', schoolAdminA);
+    const inactiveRosterEntry = rosterWithInactive.data.find(x => x.id === repeatStudent.data.id);
+    assert.ok(inactiveRosterEntry, 'promotion roster includes students with inactive accounts but active enrollments');
+    assert.equal(inactiveRosterEntry.is_active, false, 'promotion roster exposes account status for the administrator');
     const partialPromotion = await request('/api/admin/students/promote', schoolAdminA, 'POST', {
       from_academic_year: '2026-2027', to_academic_year: '2027-2028',
       decisions: [{ student_id: newStudent.data.id, grade: 'Grade 8', section: 'D' }]
@@ -161,7 +166,7 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     });
     assert.equal(promotion.status, 200, 'school admin can transition the complete student roster into the next academic year');
     assert.equal(promotion.data.promoted_count, 2);
-    assert.equal(promotion.data.current_academic_year, '2027-2028', 'school year advances after every active student receives a new-year enrollment');
+    assert.equal(promotion.data.current_academic_year, '2027-2028', 'school year advances after every active enrollment receives a new-year enrollment, including inactive accounts');
     const repeatEnrollment = await pool.query("SELECT grade,academic_year,status FROM enrollments WHERE student_id=$1 ORDER BY academic_year", [repeatStudent.data.id]);
     assert.deepEqual(repeatEnrollment.rows.map(x => [x.grade,x.academic_year,x.status]), [
       ['Grade 7','2026-2027','completed'], ['Grade 7','2027-2028','active']
