@@ -531,6 +531,20 @@ CREATE INDEX IF NOT EXISTS idx_assessment_results_student_year
 CREATE INDEX IF NOT EXISTS idx_assessment_results_assessment
  ON assessment_results(assessment_id,school_id,academic_year);
 
+-- Per-assessment administrative release for midterm/final result emails.
+-- No student email address is stored in this table or elsewhere.
+CREATE TABLE IF NOT EXISTS assessment_email_releases (
+ assessment_id uuid PRIMARY KEY REFERENCES assessments(id) ON DELETE RESTRICT,
+ school_id uuid NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+ approved boolean NOT NULL DEFAULT false,
+ approved_by uuid REFERENCES users(id) ON DELETE SET NULL,
+ approved_at timestamptz,
+ updated_at timestamptz NOT NULL DEFAULT now(),
+ CHECK((approved=false) OR (approved_by IS NOT NULL AND approved_at IS NOT NULL))
+);
+CREATE INDEX IF NOT EXISTS idx_assessment_email_releases_school
+ ON assessment_email_releases(school_id,approved,updated_at DESC);
+
 -- Prevent cross-school, cross-year and cross-class assessment ownership.
 DO $assessment_scope_constraints$
 BEGIN
