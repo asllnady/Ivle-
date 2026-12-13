@@ -222,6 +222,26 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     const sent = await request('/api/student/lessons/' + lessonA + '/messages', studentA, 'POST', { message: 'Please explain this lesson.' });
     assert.equal(sent.status, 201);
     assert.equal((await request('/api/student/lessons/' + lessonB + '/messages', studentA)).status, 200);
+    const studentConversationRowsBeforeDisable = await pool.query(
+      'SELECT c.id, COUNT(m.id)::int AS message_count FROM lesson_conversations c LEFT JOIN lesson_messages m ON m.conversation_id=c.id WHERE c.id=$1 GROUP BY c.id',
+      [sent.data.conversation_id]
+    );
+    assert.equal(studentConversationRowsBeforeDisable.rowCount, 1);
+    await pool.query('UPDATE users SET is_active=false WHERE id=$1', [studentA.id]);
+    assert.equal((await request('/api/me', studentA)).status, 401,
+      'disabled student cannot continue using an existing token');
+    assert.equal((await request('/api/student/lessons/' + lessonA + '/messages', studentA)).status, 401,
+      'disabled student cannot read conversation messages');
+    assert.equal((await request('/api/student/lessons/' + lessonA + '/messages', studentA, 'POST', {
+      message: 'Must not send after account deactivation'
+    })).status, 401, 'disabled student cannot send conversation messages');
+    const studentConversationRowsAfterDisable = await pool.query(
+      'SELECT c.id, COUNT(m.id)::int AS message_count FROM lesson_conversations c LEFT JOIN lesson_messages m ON m.conversation_id=c.id WHERE c.id=$1 GROUP BY c.id',
+      [sent.data.conversation_id]
+    );
+    assert.deepEqual(studentConversationRowsAfterDisable.rows, studentConversationRowsBeforeDisable.rows,
+      'deactivating a student preserves conversation and message history');
+    await pool.query('UPDATE users SET is_active=true WHERE id=$1', [studentA.id]);
     assert.equal((await request('/api/student/lessons/' + lessonC + '/messages', studentA, 'POST', { message: 'Unauthorized' })).status, 404);
 
     const studentMessageRevokeClient = await pool.connect();
