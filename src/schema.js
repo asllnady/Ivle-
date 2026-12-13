@@ -20,6 +20,7 @@ CREATE INDEX IF NOT EXISTS idx_users_school_role ON users(school_id, role);
 -- User accounts are deactivated, never hard-deleted, to preserve enrollments and academic history.
 CREATE OR REPLACE FUNCTION prevent_user_hard_delete()
 RETURNS trigger LANGUAGE plpgsql AS $
+
 BEGIN
  RAISE EXCEPTION 'user_hard_delete_forbidden: deactivate the account instead'
   USING ERRCODE = '23514';
