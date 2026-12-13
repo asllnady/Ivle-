@@ -388,7 +388,7 @@ CREATE INDEX IF NOT EXISTS idx_sessions_year_scope ON teacher_lesson_sessions(sc
 ALTER TABLE teacher_assignment_grades ALTER COLUMN academic_year DROP DEFAULT;
 ALTER TABLE teacher_lesson_sessions ALTER COLUMN academic_year DROP DEFAULT;
 CREATE OR REPLACE FUNCTION set_assignment_grade_academic_year()
-RETURNS trigger LANGUAGE plpgsql AS $
+RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
  IF NEW.academic_year IS NULL THEN
   SELECT ay.academic_year INTO NEW.academic_year
@@ -399,12 +399,12 @@ BEGIN
  IF NEW.academic_year IS NULL THEN NEW.academic_year := '2026-2027'; END IF;
  RETURN NEW;
 END;
-$;
+$$;
 DROP TRIGGER IF EXISTS trg_assignment_grade_academic_year ON teacher_assignment_grades;
 CREATE TRIGGER trg_assignment_grade_academic_year BEFORE INSERT ON teacher_assignment_grades
 FOR EACH ROW EXECUTE FUNCTION set_assignment_grade_academic_year();
 CREATE OR REPLACE FUNCTION set_lesson_session_academic_year()
-RETURNS trigger LANGUAGE plpgsql AS $
+RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
  IF NEW.academic_year IS NULL THEN
   SELECT academic_year INTO NEW.academic_year FROM school_academic_year_settings WHERE school_id=NEW.school_id;
@@ -412,7 +412,7 @@ BEGIN
  IF NEW.academic_year IS NULL THEN NEW.academic_year := '2026-2027'; END IF;
  RETURN NEW;
 END;
-$;
+$$;
 DROP TRIGGER IF EXISTS trg_lesson_session_academic_year ON teacher_lesson_sessions;
 CREATE TRIGGER trg_lesson_session_academic_year BEFORE INSERT ON teacher_lesson_sessions
 FOR EACH ROW EXECUTE FUNCTION set_lesson_session_academic_year();
