@@ -155,10 +155,10 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     assert.equal(promotedMe.data.grade, 'Grade 8', 'existing student sessions receive the newly approved grade');
     assert.equal(promotedMe.data.section, 'D', 'existing student sessions receive the newly approved section');
     const duplicatePromotion = await request('/api/admin/students/promote', schoolAdminA, 'POST', {
-      from_academic_year: '2027-2028', to_academic_year: '2028-2029',
+      from_academic_year: '2026-2027', to_academic_year: '2027-2028',
       decisions: [{ student_id: newStudent.data.id, grade: 'Grade 8', section: 'D' }]
     });
-    assert.equal(duplicatePromotion.status, 404, 'a completed old-year enrollment cannot be promoted again');
+    assert.equal(duplicatePromotion.status, 409, 'a promotion cannot be run from a year that is no longer the school current year');
     const foreignPromotion = await request('/api/admin/students/promote', schoolAdminA, 'POST', {
       from_academic_year: '2027-2028', to_academic_year: '2028-2029',
       decisions: [{ student_id: foreignPromotionStudent.id, grade: 'Grade 10', section: 'A' }]
@@ -284,10 +284,14 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     const lessonA = await addLesson(schoolA, teacherA.id, assignmentA, bookA, 'A', 'Section A lesson');
     const lessonB = await addLesson(schoolA, teacherA.id, assignmentA, bookA, 'B', 'Section B lesson');
     const lessonC = await addLesson(schoolB, teacherB.id, assignmentB, bookB, 'A', 'School B lesson');
+    await pool.query("INSERT INTO teacher_assignment_grades(assignment_id,grade,section,book_id,status,academic_year) VALUES($1,'Grade 6','A',$2,'active','2026-2027')", [assignmentA, bookA]);
+    const oldYearLesson = (await pool.query("INSERT INTO teacher_lesson_sessions(school_id,teacher_id,assignment_id,grade,section,book_id,title,lesson_title,status,lesson_content,academic_year) VALUES($1,$2,$3,'Grade 6','A',$4,'Old year lesson','Old year lesson','published','This belongs to the previous academic year','2026-2027') RETURNING id", [schoolA, teacherA.id, assignmentA, bookA])).rows[0].id;
 
     const lessonsA = await request('/api/student/lessons', studentA);
     assert.equal(lessonsA.status, 200);
-    assert.deepEqual(lessonsA.data.map(x => x.id), [lessonA], 'student A sees only section A lesson');
+    assert.deepEqual(lessonsA.data.map(x => x.id), [lessonA], 'student A sees only section A lesson in the current academic year');
+    assert.equal(lessonsA.data.some(x => x.id === oldYearLesson), false, 'student does not see a lesson from the previous academic year even when grade and section match');
+    assert.equal((await request('/api/student/lessons/' + oldYearLesson, studentA)).status, 404, 'previous-year lesson detail is not accessible');
     const lessonsB = await request('/api/student/lessons', studentB);
     assert.equal(lessonsB.status, 200);
     assert.deepEqual(lessonsB.data.map(x => x.id), [lessonB], 'student B sees only section B lesson');
