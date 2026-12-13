@@ -440,7 +440,8 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     assert.match(excelResponse.headers.get('content-disposition') || '', /\.xlsx/, 'export is named as an Excel workbook');
     const excelBytes = Buffer.from(await excelResponse.arrayBuffer());
     assert.equal(excelBytes.subarray(0, 4).toString('hex'), '504b0304', 'export is a valid ZIP-based XLSX package');
-    assert.ok(excelBytes.includes(Buffer.from(studentA.full_name)), 'workbook contains the selected school student');
+    const excelStudentName = (await pool.query('SELECT full_name FROM users WHERE id=$1', [studentA.id])).rows[0].full_name;
+    assert.ok(excelBytes.includes(Buffer.from(excelStudentName)), 'workbook contains the selected school student');
     assert.equal((await request('/api/admin/export/students.xlsx?academic_year=20xx-2027', schoolAdminA)).status, 400,
       'Excel export rejects an invalid academic year');
     assert.equal((await request('/api/admin/export/students.xlsx?academic_year=2026-2027', teacherA)).status, 403,
