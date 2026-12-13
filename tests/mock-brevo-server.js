@@ -1,6 +1,7 @@
 import http from 'node:http';
 
 const server = http.createServer(async (req, res) => {
+  if (req.method === 'GET' && req.url === '/health') { res.writeHead(200).end('ok'); return; }
   if (req.method !== 'POST' || req.url !== '/v3/smtp/email') {
     res.writeHead(404).end();
     return;
