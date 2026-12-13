@@ -227,7 +227,7 @@ app.get('/api/student/assessments',auth,allow('student'),async(req,res)=>{
  res.json(r.rows);
 });
 app.get('/api/student/assessments/:id',auth,allow('student'),async(req,res)=>{
- const a=await q(`SELECT a.id,a.assessment_type,a.period_label,a.term,a.title,a.instructions,a.delivery_mode,a.duration_minutes,a.max_score,a.max_attempts,a.starts_at,a.ends_at,a.grade,a.section,(a.delivery_mode IN ('online','both') AND (a.starts_at IS NULL OR a.starts_at<=now()) AND (a.ends_at IS NULL OR a.ends_at>now())) AS questions_available,b.title AS book_title,t.id AS latest_attempt_id,t.status AS attempt_status,z.score,z.max_score AS result_max_score,z.feedback AS result_feedback FROM assessments a JOIN books b ON b.id=a.book_id AND b.school_id=a.school_id JOIN users u ON u.id=$3 AND u.school_id=a.school_id AND u.role='student' AND u.is_active=true JOIN enrollments en ON en.student_id=u.id AND en.school_id=u.school_id AND en.academic_year=a.academic_year AND en.grade=a.grade AND en.section IS NOT DISTINCT FROM a.section AND en.status='active' JOIN school_academic_year_settings ay ON ay.school_id=a.school_id AND ay.academic_year=a.academic_year LEFT JOIN LATERAL(SELECT id,status FROM assessment_attempts WHERE assessment_id=a.id AND student_id=u.id ORDER BY attempt_number DESC LIMIT 1)t ON true LEFT JOIN assessment_results z ON z.assessment_id=a.id AND z.student_id=u.id WHERE a.id=$1 AND a.school_id=$2 AND a.status='published'`,[req.params.id,req.user.school_id,req.user.sub]);
+ const a=await q(`SELECT a.id,a.assessment_type,a.period_label,a.term,a.title,a.instructions,a.delivery_mode,a.duration_minutes,a.max_score,a.max_attempts,a.starts_at,a.ends_at,a.grade,a.section,(a.delivery_mode IN ('online','both') AND (a.starts_at IS NULL OR a.starts_at<=now()) AND (a.ends_at IS NULL OR a.ends_at>now())) AS questions_available,b.title AS book_title,t.id AS latest_attempt_id,t.status AS attempt_status,z.score,z.max_score AS result_max_score,z.feedback AS result_feedback,COALESCE(er.approved,false) AS email_release_approved FROM assessments a JOIN books b ON b.id=a.book_id AND b.school_id=a.school_id JOIN users u ON u.id=$3 AND u.school_id=a.school_id AND u.role='student' AND u.is_active=true JOIN enrollments en ON en.student_id=u.id AND en.school_id=u.school_id AND en.academic_year=a.academic_year AND en.grade=a.grade AND en.section IS NOT DISTINCT FROM a.section AND en.status='active' JOIN school_academic_year_settings ay ON ay.school_id=a.school_id AND ay.academic_year=a.academic_year LEFT JOIN LATERAL(SELECT id,status FROM assessment_attempts WHERE assessment_id=a.id AND student_id=u.id ORDER BY attempt_number DESC LIMIT 1)t ON true LEFT JOIN assessment_results z ON z.assessment_id=a.id AND z.student_id=u.id LEFT JOIN assessment_email_releases er ON er.assessment_id=a.id AND er.school_id=a.school_id WHERE a.id=$1 AND a.school_id=$2 AND a.status='published'`,[req.params.id,req.user.school_id,req.user.sub]);
  if(!a.rowCount)return res.status(404).json({error:'assessment_not_found'});
  const qs=a.rows[0].questions_available?await q(`SELECT id,question_text,question_type,options,points,position FROM assessment_questions WHERE assessment_id=$1 ORDER BY position`,[req.params.id]):{rows:[]};
  res.json({...a.rows[0],questions:qs.rows});
@@ -271,6 +271,50 @@ app.post('/api/student/assessments/:id/submit',auth,allow('student'),async(req,r
   if(!hasManual){const z=await client.query(`INSERT INTO assessment_results(assessment_id,school_id,academic_year,student_id,attempt_id,result_source,score,max_score,recorded_by) VALUES($1,$2,$3,$4,$5,'online',$6,$7,$8) ON CONFLICT(assessment_id,student_id) DO UPDATE SET attempt_id=EXCLUDED.attempt_id,result_source='online',score=EXCLUDED.score,max_score=EXCLUDED.max_score,feedback='',recorded_by=EXCLUDED.recorded_by,recorded_at=now(),updated_at=now() RETURNING score,max_score`,[exam.id,req.user.school_id,exam.academic_year,req.user.sub,attemptId,autoScore,exam.max_score,req.user.sub]);result=z.rows[0];}
   await client.query('COMMIT');res.status(201).json({attempt:{id:attemptId,status:finalStatus,submitted_at:new Date().toISOString()},result,awaiting_teacher_review:hasManual});
  }catch(e){await client.query('ROLLBACK');console.error(e);res.status(500).json({error:'assessment_submit_failed'});}finally{client.release();}
+});
+app.post('/api/student/assessments/:id/email-result',auth,allow('student'),async(req,res)=>{
+ const email=typeof req.body?.email==='string'?req.body.email.trim():'';
+ if(email.length>254||!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))return res.status(400).json({error:'valid_email_required'});
+ const client=await pool.connect();let logId=null,result=null;
+ try{
+  await client.query('BEGIN');
+  const found=await client.query(`SELECT z.id AS result_id,z.score,z.max_score,z.feedback,z.academic_year,z.recorded_at,
+   a.id AS assessment_id,a.assessment_type,a.title,a.period_label,a.term,a.grade,a.section,b.title AS book_title,
+   u.full_name AS student_name,s.name AS school_name
+   FROM assessment_results z
+   JOIN assessments a ON a.id=z.assessment_id AND a.school_id=z.school_id AND a.academic_year=z.academic_year
+   JOIN books b ON b.id=a.book_id AND b.school_id=a.school_id
+   JOIN users u ON u.id=z.student_id AND u.school_id=z.school_id AND u.role='student' AND u.is_active=true
+   JOIN schools s ON s.id=z.school_id
+   JOIN assessment_email_releases er ON er.assessment_id=a.id AND er.school_id=a.school_id AND er.approved=true
+   WHERE a.id=$1 AND z.student_id=$2 AND z.school_id=$3 AND a.assessment_type IN ('midterm','final')`,
+   [req.params.id,req.user.sub,req.user.school_id]);
+  if(!found.rowCount){await client.query('ROLLBACK');return res.status(404).json({error:'approved_result_not_found'});}
+  result=found.rows[0];
+  await client.query('SELECT pg_advisory_xact_lock(hashtext($1))',[result.result_id]);
+  const previous=await client.query("SELECT id FROM assessment_email_delivery_logs WHERE result_id=$1 AND status IN ('queued','sent') LIMIT 1",[result.result_id]);
+  if(previous.rowCount){await client.query('ROLLBACK');return res.status(409).json({error:'result_email_already_sent_or_processing'});}
+  const inserted=await client.query(`INSERT INTO assessment_email_delivery_logs(assessment_id,result_id,school_id,student_id,status,provider)
+   VALUES($1,$2,$3,$4,'queued','brevo') RETURNING id`,
+   [result.assessment_id,result.result_id,req.user.school_id,req.user.sub]);
+  logId=inserted.rows[0].id;
+  await client.query('COMMIT');
+ }catch(e){await client.query('ROLLBACK');console.error('assessment_email_request_failed',e);return res.status(500).json({error:'email_request_failed'});}finally{client.release();}
+ const apiKey=process.env.BREVO_API_KEY,sender=process.env.BREVO_SENDER_EMAIL;
+ if(!apiKey||!sender){
+  await q("UPDATE assessment_email_delivery_logs SET status='failed',failure_code='provider_not_configured' WHERE id=$1",[logId]);
+  return res.status(503).json({error:'email_provider_not_configured'});
+ }
+ const safe=(v)=>String(v??'').replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
+ const typeLabel=result.assessment_type==='midterm'?'الاختبار النصفي':'الاختبار النهائي';
+ const htmlContent='<div dir="rtl" style="font-family:Arial,sans-serif"><h2>نتيجة '+safe(typeLabel)+'</h2><p>الطالب: '+safe(result.student_name)+'</p><p>المدرسة: '+safe(result.school_name)+'</p><p>العام الدراسي: '+safe(result.academic_year)+'</p><p>الصف: '+safe(result.grade)+' · الشعبة: '+safe(result.section||'—')+'</p><p>المقرر: '+safe(result.book_title)+'</p><p>الاختبار: '+safe(result.title)+'</p><h3>النتيجة: '+safe(result.score)+' من '+safe(result.max_score)+'</h3><p>ملاحظات المعلم: '+safe(result.feedback||'لا توجد')+'</p></div>';
+ try{
+  const response=await fetch('https://api.brevo.com/v3/smtp/email',{method:'POST',headers:{'accept':'application/json','api-key':apiKey,'content-type':'application/json'},body:JSON.stringify({sender:{email:sender,name:process.env.BREVO_SENDER_NAME||'المنصة التعليمية'},to:[{email}],subject:'نتيجة '+typeLabel+' - '+result.academic_year,htmlContent})});
+  let payload={};try{payload=await response.json();}catch{}
+  if(!response.ok){await q("UPDATE assessment_email_delivery_logs SET status='failed',failure_code=$2 WHERE id=$1",[logId,'provider_http_'+response.status]);return res.status(502).json({error:'email_delivery_failed'});}
+  await q("UPDATE assessment_email_delivery_logs SET status='sent',provider_message_id=$2,sent_at=now(),failure_code=NULL WHERE id=$1",[logId,typeof payload.messageId==='string'?payload.messageId:null]);
+  res.json({status:'sent'});
+ }catch(e){await q("UPDATE assessment_email_delivery_logs SET status='failed',failure_code='provider_request_error' WHERE id=$1",[logId]);res.status(502).json({error:'email_delivery_failed'});}
 });
 app.get('/api/student/assessment-results',auth,allow('student'),async(req,res)=>{
  const r=await q(`SELECT z.id,z.academic_year,z.score,z.max_score,z.result_source,z.feedback,z.recorded_at,a.assessment_type,a.period_label,a.term,a.title,b.title AS book_title FROM assessment_results z JOIN assessments a ON a.id=z.assessment_id AND a.school_id=z.school_id AND a.academic_year=z.academic_year JOIN books b ON b.id=a.book_id AND b.school_id=a.school_id WHERE z.school_id=$1 AND z.student_id=$2 ORDER BY z.academic_year DESC,z.recorded_at DESC`,[req.user.school_id,req.user.sub]);
