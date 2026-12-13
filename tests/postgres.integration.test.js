@@ -597,6 +597,9 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     assert.deepEqual([pendingStudentDetails.data.score,pendingStudentDetails.data.result_max_score,pendingStudentDetails.data.result_feedback], [null,null,null],
       'student assessment details hide unapproved score, maximum score, and feedback');
     assert.equal(pendingStudentDetails.data.teacher_approved,false, 'student UI can show that teacher approval is still pending without exposing the score');
+    const pendingStudentHistory = await request('/api/student/assessment-results', studentA);
+    assert.equal(pendingStudentHistory.data.some(x => x.title === 'Maximum attempts security test'), false,
+      'student result history hides unapproved grades');
     const autoApproved = await request('/api/teacher/assessments/' + oneAttemptAssessment + '/results/' + studentA.id + '/approve', teacherA, 'POST');
     assert.equal(autoApproved.status,200,'teacher can approve an automatically graded objective result');
     assert.equal(autoApproved.data.teacher_approved,true);
@@ -607,6 +610,9 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     const approvedStudentDetails = await request('/api/student/assessments/' + oneAttemptAssessment, studentA);
     assert.deepEqual([approvedStudentDetails.data.score,approvedStudentDetails.data.result_max_score], ['10.00','10.00'],
       'student assessment details reveal the score only after teacher approval');
+    const approvedStudentHistory = await request('/api/student/assessment-results', studentA);
+    assert.ok(approvedStudentHistory.data.some(x => x.title === 'Maximum attempts security test' && x.score === '10.00'),
+      'student result history reveals the grade only after teacher approval');
     const exceededAttempts = await request('/api/student/assessments/' + oneAttemptAssessment + '/start', studentA, 'POST', {});
     assert.equal(exceededAttempts.status, 409, 'student cannot exceed the configured maximum attempt count');
 
