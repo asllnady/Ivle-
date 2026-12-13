@@ -38,6 +38,28 @@ test('teacher homework operations require the exact active assignment and sectio
   }
 });
 
+
+test('teacher lesson, schedule and homework operations are restricted to the school current academic year', () => {
+  const currentYearJoin = 'JOIN school_academic_year_settings ay ON ay.school_id=s.school_id AND ay.academic_year=s.academic_year';
+  for (const [method, path] of [
+    ['get', '/api/teacher/lessons/:id'],
+    ['put', '/api/teacher/lessons/:id'],
+    ['post', '/api/teacher/lessons/:id/notes'],
+    ['post', '/api/teacher/lessons/:id/schedule'],
+    ['get', '/api/teacher/schedule'],
+    ['get', '/api/teacher/homework'],
+    ['post', '/api/teacher/lessons/:id/homework'],
+    ['get', '/api/teacher/homework/:id/submissions'],
+    ['post', '/api/teacher/homework/submissions/:id/review']
+  ]) {
+    const line = route(method, path);
+    assert.ok(line.includes(currentYearJoin), `current academic year scope missing in ${method.toUpperCase()} ${path}`);
+  }
+  const deleteNote = route('delete', '/api/teacher/lessons/:id/notes/:noteId');
+  assert.ok(deleteNote.includes('EXISTS(SELECT 1 FROM school_academic_year_settings ay WHERE ay.school_id=s.school_id AND ay.academic_year=s.academic_year)'),
+    'teacher cannot delete notes from lessons in a previous academic year');
+});
+
 test('legacy AI endpoints and school-admin unit mutation routes stay disabled', () => {
   for (const path of [
     '/api/student/chat',
