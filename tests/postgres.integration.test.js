@@ -224,6 +224,35 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     assert.equal((await request('/api/student/lessons/' + lessonB + '/messages', studentA)).status, 200);
     assert.equal((await request('/api/student/lessons/' + lessonC + '/messages', studentA, 'POST', { message: 'Unauthorized' })).status, 404);
 
+    const studentMessageRevokeClient = await pool.connect();
+    try {
+      await studentMessageRevokeClient.query('BEGIN');
+      await studentMessageRevokeClient.query(
+        "UPDATE enrollments SET status='inactive' WHERE student_id=$1 AND school_id=$2 AND grade='Grade 6' AND section='A'",
+        [studentA.id, schoolA]
+      );
+      let studentMessageSettled = false;
+      const racingStudentMessage = request('/api/student/lessons/' + lessonA + '/messages', studentA, 'POST', {
+        message: 'Attempt while enrollment is being revoked'
+      }).finally(() => { studentMessageSettled = true; });
+      await new Promise(resolve => setTimeout(resolve, 75));
+      assert.equal(studentMessageSettled, false,
+        'student message waits while enrollment revocation holds its row lock');
+      await studentMessageRevokeClient.query('COMMIT');
+      const racedStudentMessage = await racingStudentMessage;
+      assert.equal(racedStudentMessage.status, 404,
+        'student message is denied when enrollment revocation wins the row-lock race');
+    } catch (e) {
+      await studentMessageRevokeClient.query('ROLLBACK').catch(() => {});
+      throw e;
+    } finally {
+      studentMessageRevokeClient.release();
+    }
+    await pool.query(
+      "UPDATE enrollments SET status='active' WHERE student_id=$1 AND school_id=$2 AND grade='Grade 6' AND section='A'",
+      [studentA.id, schoolA]
+    );
+
     const scheduledAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
     const scheduled = await request('/api/teacher/lessons/' + lessonA + '/schedule', teacherA, 'POST', {
       scheduled_at: scheduledAt
