@@ -268,4 +268,942 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     assert.deepEqual([explicitStageEnrollment.rows[0].grade_level_id, explicitStageEnrollment.rows[0].stage_name], [basicFirst.id, 'Basic']);
     await pool.query("UPDATE enrollments SET status='completed' WHERE student_id=$1", [explicitStageStudent.data.id]);
 
-    const stageBoo
+    const stageBook = async (subject, level, title) => (await pool.query(
+      'INSERT INTO books(school_id,title,subject,grade,grade_level_id,created_by) VALUES($1,$2,$3,$4,$5,$6) RETURNING id',
+      [schoolA, title + ' ' + randomUUID(), subject, level.name, level.id, schoolAdminA.id]
+    )).rows[0].id;
+    const basicMathBook = await stageBook('Stage Scoped Mathematics', basicFirst, 'Basic Math');
+    const prepMathBook = await stageBook('Stage Scoped Mathematics', preparatoryFirst, 'Preparatory Math');
+    const secondaryMathBook = await stageBook('Stage Scoped Mathematics', secondaryFirst, 'Secondary Math');
+    const basicScienceBook = await stageBook('Stage Scoped Science', basicFirst, 'Basic Science');
+    const batchAssignment = await request('/api/teacher/assignments', schoolAdminA, 'POST', {
+      teacher_id: teacherA.id,
+      assignments: [
+        { subject: 'Stage Scoped Mathematics', grades: [
+          { grade: basicFirst.name, grade_level_id: basicFirst.id, book_id: basicMathBook, section: 'A' },
+          { grade: preparatoryFirst.name, grade_level_id: preparatoryFirst.id, book_id: prepMathBook, section: 'A' },
+          { grade: secondaryFirst.name, grade_level_id: secondaryFirst.id, book_id: secondaryMathBook, section: 'A' }
+        ] },
+        { subject: 'Stage Scoped Science', grades: [
+          { grade: basicFirst.name, grade_level_id: basicFirst.id, book_id: basicScienceBook, section: 'A' }
+        ] }
+      ]
+    });
+    assert.equal(batchAssignment.status, 201, 'one request assigns multiple subjects and multiple stages to one teacher');
+    assert.equal(batchAssignment.data.assignments.length, 2);
+    const stageAssignments = await request('/api/admin/assignments', schoolAdminA);
+    const mathStageRows = stageAssignments.data.filter(x => x.teacher_id === teacherA.id && x.subject === 'Stage Scoped Mathematics' && x.grade_link_id);
+    assert.deepEqual(mathStageRows.map(x => x.stage_name).sort(), ['Basic', 'Preparatory', 'Secondary'],
+      'identically named grades remain separate across all configured stages');
+    assert.equal(new Set(mathStageRows.map(x => x.grade_level_id)).size, 3);
+    const duplicateStageAssignment = await request('/api/teacher/assignments', schoolAdminA, 'POST', {
+      teacher_id: teacherA.id,
+      assignments: [{ subject: 'Stage Scoped Mathematics', grades: [
+        { grade: basicFirst.name, grade_level_id: basicFirst.id, book_id: basicMathBook, section: 'A' },
+        { grade: basicFirst.name, grade_level_id: basicFirst.id, book_id: basicMathBook, section: 'A' }
+      ] }]
+    });
+    assert.equal(duplicateStageAssignment.status, 400, 'duplicate stage/grade/book/section entries in one batch are rejected');
+    const secondTeacher = await addUser(schoolA, 'Second Stage Teacher ' + randomUUID(), 'teacher');
+    const sameSubjectOtherTeacher = await request('/api/teacher/assignments', schoolAdminA, 'POST', {
+      teacher_id: secondTeacher.id,
+      assignments: [{ subject: 'Stage Scoped Mathematics', grades: [
+        { grade: basicFirst.name, grade_level_id: basicFirst.id, book_id: basicMathBook, section: 'A' }
+      ] }]
+    });
+    assert.equal(sameSubjectOtherTeacher.status, 201, 'the same subject and class may be assigned to another teacher');
+
+    const duplicateWithinStage = await request('/api/admin/academic-structure', platformAdmin, 'PUT', { school_id: schoolA, stages: [
+      { name: 'Basic', grades: ['الأول', 'الأول'] }
+    ] });
+    assert.equal(duplicateWithinStage.status, 400, 'duplicate grade labels within the same stage are rejected');
+    assert.equal(duplicateWithinStage.data.error, 'invalid_or_duplicate_grade');
+    const restoredPromotionStructure = await request('/api/admin/academic-structure', platformAdmin, 'PUT', { school_id: schoolA, stages: [
+      { name: 'Primary', grades: ['Grade 7'] },
+      { name: 'Middle', grades: ['Grade 8', 'Grade 9'] }
+    ] });
+    assert.equal(restoredPromotionStructure.status, 200, 'restore the promotion fixture grades after testing repeated labels');
+    const foreignStructure = await request('/api/admin/academic-structure', schoolAdminB);
+    assert.equal(foreignStructure.status, 200);
+    assert.deepEqual(foreignStructure.data.stages, [], 'each school has an independent academic structure');
+    const teacherStructure = await request('/api/admin/academic-structure', teacherA, 'PUT', { stages: [{ name: 'Not Allowed', grades: ['Grade 1'] }] });
+    assert.equal(teacherStructure.status, 403, 'teachers cannot change school academic structure');
+    const foreignPromotionStudent = await addUser(schoolB, 'Foreign Promotion Student ' + randomUUID(), 'student', 'Grade 9', 'Z');
+    await pool.query(
+      'INSERT INTO enrollments(school_id,student_id,grade,section,academic_year,status) VALUES($1,$2,$3,$4,$5,$6)',
+      [schoolB, foreignPromotionStudent.id, 'Grade 9', 'Z', '2026-2027', 'active']
+    );
+    const currentYearSetting = await request('/api/admin/academic-year', schoolAdminA);
+    assert.equal(currentYearSetting.status, 200);
+    assert.equal(currentYearSetting.data.academic_year, '2026-2027');
+    const repeatStudent = await request('/api/users', schoolAdminA, 'POST', {
+      full_name: 'Repeating Student ' + randomUUID(), login_id: 'repeat-' + randomUUID(),
+      role: 'student', grade: 'Grade 7', section: 'C'
+    });
+    assert.equal(repeatStudent.status, 201);
+    await pool.query('UPDATE users SET is_active=false WHERE id=$1', [repeatStudent.data.id]);
+    const rosterWithInactive = await request('/api/admin/students/promotion-roster?academic_year=2026-2027', schoolAdminA);
+    const inactiveRosterEntry = rosterWithInactive.data.find(x => x.id === repeatStudent.data.id);
+    assert.ok(inactiveRosterEntry, 'promotion roster includes students with inactive accounts but active enrollments');
+    assert.equal(inactiveRosterEntry.is_active, false, 'promotion roster exposes account status for the administrator');
+    const partialPromotion = await request('/api/admin/students/promote', schoolAdminA, 'POST', {
+      from_academic_year: '2026-2027', to_academic_year: '2027-2028',
+      decisions: [{ student_id: newStudent.data.id, grade: 'Grade 8', section: 'D' }]
+    });
+    assert.equal(partialPromotion.status, 409, 'school year transition rejects a partial student roster');
+    assert.equal(partialPromotion.data.error, 'all_students_must_be_processed');
+    const rolledBackPartial = await pool.query("SELECT academic_year,status FROM enrollments WHERE student_id=$1 ORDER BY academic_year", [newStudent.data.id]);
+    assert.deepEqual(rolledBackPartial.rows.map(x => [x.academic_year,x.status]), [['2026-2027','active']],
+      'a rejected partial transition rolls back all enrollment changes');
+    const promotion = await request('/api/admin/students/promote', schoolAdminA, 'POST', {
+      from_academic_year: '2026-2027', to_academic_year: '2027-2028',
+      decisions: [
+        { student_id: newStudent.data.id, grade: 'Grade 8', section: 'D' },
+        { student_id: repeatStudent.data.id, grade: 'Grade 7', section: 'C' }
+      ]
+    });
+    assert.equal(promotion.status, 200, 'school admin can transition the complete student roster into the next academic year');
+    assert.equal(promotion.data.promoted_count, 2);
+    assert.equal(promotion.data.current_academic_year, '2027-2028', 'school year advances after every active enrollment receives a new-year enrollment, including inactive accounts');
+    const repeatEnrollment = await pool.query("SELECT grade,academic_year,status FROM enrollments WHERE student_id=$1 ORDER BY academic_year", [repeatStudent.data.id]);
+    assert.deepEqual(repeatEnrollment.rows.map(x => [x.grade,x.academic_year,x.status]), [
+      ['Grade 7','2026-2027','completed'], ['Grade 7','2027-2028','active']
+    ], 'a student who repeats a grade still receives a new enrollment for the next academic year');
+    const autoYearStudent = await request('/api/users', schoolAdminA, 'POST', {
+      full_name: 'Current Year Student', login_id: 'current-year-' + randomUUID(),
+      role: 'student', grade: 'Grade 8', section: 'E'
+    });
+    assert.equal(autoYearStudent.status, 201);
+    const autoYearEnrollment = await pool.query('SELECT academic_year,stage_name FROM enrollments WHERE student_id=$1', [autoYearStudent.data.id]);
+    assert.deepEqual([autoYearEnrollment.rows[0].academic_year,autoYearEnrollment.rows[0].stage_name], ['2027-2028','Middle'],
+      'new student accounts inherit the school current year and stage');
+    const prematureYearChange = await request('/api/admin/academic-year', schoolAdminA, 'PUT', { academic_year: '2028-2029' });
+    assert.equal(prematureYearChange.status, 409, 'school year cannot advance while active students remain in the current year');
+    const promotionHistory = await pool.query(
+      'SELECT grade,section,academic_year,status FROM enrollments WHERE student_id=$1 ORDER BY academic_year',
+      [newStudent.data.id]
+    );
+    assert.deepEqual(promotionHistory.rows.map(x => [x.grade,x.section,x.academic_year,x.status]), [
+      ['Grade 7','C','2026-2027','completed'], ['Grade 8','D','2027-2028','active']
+    ], 'promotion preserves the previous enrollment and creates a new active enrollment');
+    const adminHistory = await request('/api/admin/students/' + newStudent.data.id + '/academic-history', schoolAdminA);
+    assert.equal(adminHistory.status, 200, 'school admin can view a student academic history in their own school');
+    assert.deepEqual(adminHistory.data.history.map(x => [x.grade,x.section,x.academic_year,x.status,x.stage_name]), [
+      ['Grade 8','D','2027-2028','active','Middle'], ['Grade 7','C','2026-2027','completed',null]
+    ], 'academic history keeps the stage snapshot for new enrollments and does not guess older stage data');
+    const studentHistory = await request('/api/student/academic-history', newStudent.data);
+    assert.equal(studentHistory.status, 200, 'student can view their own academic history');
+    assert.equal(studentHistory.data.history.length, 2);
+    const foreignHistory = await request('/api/admin/students/' + newStudent.data.id + '/academic-history', schoolAdminB);
+    assert.equal(foreignHistory.status, 404, 'another school cannot read this student academic history');
+    const promotedUser = await pool.query('SELECT grade,section FROM users WHERE id=$1', [newStudent.data.id]);
+    assert.equal(promotedUser.rows[0].grade, 'Grade 8');
+    assert.equal(promotedUser.rows[0].section, 'D');
+    const promotedMe = await request('/api/me', newStudent.data);
+    assert.equal(promotedMe.status, 200);
+    assert.equal(promotedMe.data.grade, 'Grade 8', 'existing student sessions receive the newly approved grade');
+    assert.equal(promotedMe.data.section, 'D', 'existing student sessions receive the newly approved section');
+    const duplicatePromotion = await request('/api/admin/students/promote', schoolAdminA, 'POST', {
+      from_academic_year: '2026-2027', to_academic_year: '2027-2028',
+      decisions: [{ student_id: newStudent.data.id, grade: 'Grade 8', section: 'D' }]
+    });
+    assert.equal(duplicatePromotion.status, 409, 'a promotion cannot be run from a year that is no longer the school current year');
+    const foreignPromotion = await request('/api/admin/students/promote', schoolAdminA, 'POST', {
+      from_academic_year: '2027-2028', to_academic_year: '2028-2029',
+      decisions: [{ student_id: foreignPromotionStudent.id, grade: 'Grade 10', section: 'A' }]
+    });
+    assert.equal(foreignPromotion.status, 404, 'school admin cannot promote students from another school');
+    const teacherPromotion = await request('/api/admin/students/promote', teacherA, 'POST', {
+      from_academic_year: '2027-2028', to_academic_year: '2028-2029',
+      decisions: [{ student_id: newStudent.data.id, grade: 'Grade 9', section: 'A' }]
+    });
+    assert.equal(teacherPromotion.status, 403, 'teachers cannot perform student promotions');
+
+    const rollbackLogin = 'rollback-student-' + randomUUID();
+    const rollbackResponse = await request('/api/users', schoolAdminA, 'POST', {
+      full_name: 'Must Roll Back', login_id: rollbackLogin, role: 'student',
+      grade: 'INTEGRATION_FAIL_ENROLLMENT', section: 'X'
+    });
+    assert.equal(rollbackResponse.status, 409, 'enrollment failure rejects student creation');
+    const rolledBackUser = await pool.query('SELECT id FROM users WHERE login_id=$1', [rollbackLogin]);
+    assert.equal(rolledBackUser.rowCount, 0, 'failed enrollment must not leave an orphan student account');
+
+    const csvGoodLogin = 'csv-good-' + randomUUID();
+    const csvBadLogin = 'csv-bad-' + randomUUID();
+    const csvImport = await request('/api/users/import-csv', schoolAdminA, 'POST', {
+      academic_year: '2026-2027',
+      csv: 'full_name,login_id,grade,section\nCSV Good,' + csvGoodLogin + ',Grade 8,A\nCSV Bad,' + csvBadLogin + ',INTEGRATION_FAIL_ENROLLMENT,B'
+    });
+    assert.equal(csvImport.status, 201);
+    assert.equal(csvImport.data.created_count, 1, 'valid CSV row is committed');
+    assert.equal(csvImport.data.failed_count, 1, 'failed CSV row is reported');
+    assert.equal((await pool.query('SELECT id FROM users WHERE login_id=$1', [csvGoodLogin])).rowCount, 1);
+    const csvEnrollmentYear = await pool.query('SELECT e.academic_year FROM enrollments e JOIN users u ON u.id=e.student_id WHERE u.login_id=$1', [csvGoodLogin]);
+    assert.equal(csvEnrollmentYear.rows[0]?.academic_year, '2027-2028', 'CSV import always uses the school current academic year, ignoring a supplied year');
+    assert.equal((await pool.query('SELECT id FROM users WHERE login_id=$1', [csvBadLogin])).rowCount, 0,
+      'failed CSV enrollment must roll back its student account');
+
+    for (const student of [studentA, studentB, studentC]) {
+      await pool.query(
+        'INSERT INTO enrollments(school_id,student_id,grade,section,academic_year,status) VALUES($1,$2,$3,$4,$5,$6)',
+        [student.school_id, student.id, student.grade, student.section, student.school_id===schoolA?'2027-2028':'2026-2027', 'active']
+      );
+    }
+    const unconfiguredGradePromotion = await request('/api/admin/students/promote', schoolAdminA, 'POST', {
+      from_academic_year: '2027-2028', to_academic_year: '2028-2029',
+      decisions: [{ student_id: studentB.id, grade: 'Grade 99', section: 'B' }]
+    });
+    assert.equal(unconfiguredGradePromotion.status, 400, 'promotion cannot target a grade not configured by the school');
+
+    const bookA = (await pool.query(
+      'INSERT INTO books(school_id,title,subject,grade,created_by) VALUES($1,$2,$3,$4,$5) RETURNING id',
+      [schoolA, 'Integration Math A', 'Mathematics', 'Grade 6', teacherA.id]
+    )).rows[0].id;
+    const bookB = (await pool.query(
+      'INSERT INTO books(school_id,title,subject,grade,created_by) VALUES($1,$2,$3,$4,$5) RETURNING id',
+      [schoolB, 'Integration Math B', 'Mathematics', 'Grade 6', teacherB.id]
+    )).rows[0].id;
+    const unitA = (await pool.query(
+      'INSERT INTO units(book_id,unit_number,title) VALUES($1,$2,$3) RETURNING id',
+      [bookA, 1, 'Book A Unit']
+    )).rows[0].id;
+    const unitB = (await pool.query(
+      'INSERT INTO units(book_id,unit_number,title) VALUES($1,$2,$3) RETURNING id',
+      [bookB, 1, 'Book B Unit']
+    )).rows[0].id;
+
+    const protectedBookDelete = await request('/api/books/' + bookA, schoolAdminA, 'DELETE');
+    assert.equal(protectedBookDelete.status, 409, 'a book with units and linked teaching data cannot be deleted');
+    assert.equal((await pool.query('SELECT id FROM books WHERE id=$1 AND school_id=$2', [bookA, schoolA])).rowCount, 1,
+      'blocked book deletion preserves the book');
+    assert.equal((await pool.query('SELECT id FROM units WHERE id=$1 AND book_id=$2', [unitA, bookA])).rowCount, 1,
+      'blocked book deletion preserves its unit');
+
+    const emptyBook = (await pool.query(
+      'INSERT INTO books(school_id,title,subject,grade,created_by) VALUES($1,$2,$3,$4,$5) RETURNING id',
+      [schoolA, 'Empty removable book ' + randomUUID(), 'Science', 'Grade 6', schoolAdminA.id]
+    )).rows[0].id;
+    await pool.query(
+      'INSERT INTO student_questions(school_id,student_id,book_id,question_text) VALUES($1,$2,$3,$4)',
+      [schoolA, studentA.id, emptyBook, 'Question linked to a book without units']
+    );
+    const questionLinkedBookDelete = await request('/api/books/' + emptyBook, schoolAdminA, 'DELETE');
+    assert.equal(questionLinkedBookDelete.status, 409, 'a book referenced by student questions cannot be deleted');
+    assert.equal((await pool.query('SELECT id FROM books WHERE id=$1', [emptyBook])).rowCount, 1,
+      'blocked deletion preserves a book referenced by student questions');
+    await pool.query('DELETE FROM student_questions WHERE book_id=$1', [emptyBook]);
+
+    const emptyBookDelete = await request('/api/books/' + emptyBook, schoolAdminA, 'DELETE');
+    assert.equal(emptyBookDelete.status, 200, 'an empty unlinked book can still be deleted');
+    assert.equal((await pool.query('SELECT id FROM books WHERE id=$1', [emptyBook])).rowCount, 0);
+
+    const assignmentA = (await pool.query(
+      'INSERT INTO teacher_assignments(school_id,teacher_id,subject) VALUES($1,$2,$3) RETURNING id',
+      [schoolA, teacherA.id, 'Mathematics']
+    )).rows[0].id;
+    const assignmentB = (await pool.query(
+      'INSERT INTO teacher_assignments(school_id,teacher_id,subject) VALUES($1,$2,$3) RETURNING id',
+      [schoolB, teacherB.id, 'Mathematics']
+    )).rows[0].id;
+    for (const [assignment, book, section] of [
+      [assignmentA, bookA, 'A'], [assignmentA, bookA, 'B'], [assignmentB, bookB, 'A']
+    ]) {
+      await pool.query(
+        'INSERT INTO teacher_assignment_grades(assignment_id,grade,section,book_id,status) VALUES($1,$2,$3,$4,$5)',
+        [assignment, 'Grade 6', section, book, 'active']
+      );
+    }
+
+    // School-admin assessment report routes are scoped by school and retain the
+    // student's result against the enrollment year in which the assessment ran.
+    // studentA already has an active 2027-2028 enrollment from the shared
+    // fixture above; add only the historical enrollment needed by this report.
+    await pool.query(
+      "INSERT INTO enrollments(school_id,student_id,grade,section,academic_year,status) VALUES($1,$2,'Grade 6','A','2026-2027','completed')",
+      [schoolA, studentA.id]
+    );
+    const reportAssessment = (await pool.query(
+      "INSERT INTO assessments(school_id,academic_year,teacher_id,assignment_id,book_id,grade,section,assessment_type,title,delivery_mode,max_score,status) VALUES($1,'2027-2028',$2,$3,$4,'Grade 6','A','monthly','Admin report current-year test','paper',20,'published') RETURNING id",
+      [schoolA, teacherA.id, assignmentA, bookA]
+    )).rows[0].id;
+    const historicalReportAssessment = (await pool.query(
+      "INSERT INTO assessments(school_id,academic_year,teacher_id,assignment_id,book_id,grade,section,assessment_type,title,delivery_mode,max_score,status) VALUES($1,'2026-2027',$2,$3,$4,'Grade 6','A','final','Admin report historical test','paper',100,'closed') RETURNING id",
+      [schoolA, teacherA.id, assignmentA, bookA]
+    )).rows[0].id;
+    await pool.query(
+      "INSERT INTO assessment_results(assessment_id,school_id,academic_year,student_id,result_source,score,max_score,recorded_by,feedback) VALUES($1,$2,'2027-2028',$3,'paper',17,20,$4,'Current-year paper result')",
+      [reportAssessment, schoolA, studentA.id, schoolAdminA.id]
+    );
+    await pool.query(
+      "INSERT INTO assessment_results(assessment_id,school_id,academic_year,student_id,result_source,score,max_score,recorded_by,feedback) VALUES($1,$2,'2026-2027',$3,'paper',82,100,$4,'Historical paper result')",
+      [historicalReportAssessment, schoolA, studentA.id, schoolAdminA.id]
+    );
+    const adminAssessments = await request('/api/admin/assessments?academic_year=2027-2028&assessment_type=monthly', schoolAdminA);
+    assert.equal(adminAssessments.status, 200, 'school admin can list assessments for a selected school year and type');
+    assert.ok(adminAssessments.data.some(x => x.id === reportAssessment), 'assessment list includes matching current-year assessment');
+    assert.equal(adminAssessments.data.some(x => x.id === historicalReportAssessment), false, 'assessment list excludes other academic years');
+    assert.equal((await request('/api/admin/assessments?academic_year=2026-2027', schoolAdminA)).data.some(x => x.id === historicalReportAssessment), true,
+      'school admin can explicitly review historical-year assessments');
+    assert.equal((await request('/api/admin/assessments?academic_year=20xx-2027', schoolAdminA)).status, 400,
+      'invalid academic-year filters are rejected');
+    assert.equal((await request('/api/admin/assessments', teacherA)).status, 403,
+      'teachers cannot access school-admin assessment overview');
+    assert.equal((await request('/api/admin/assessments', schoolAdminB)).data.some(x => x.id === reportAssessment), false,
+      'another school admin cannot see assessments from this school');
+    const adminAssessmentReport = await request('/api/admin/assessments/' + reportAssessment + '/report', schoolAdminA);
+    assert.equal(adminAssessmentReport.status, 200, 'school admin can open a result report in their own school');
+    const studentPaperResult = adminAssessmentReport.data.students.find(x => x.student_id === studentA.id);
+    assert.equal(studentPaperResult.score, '17.00', 'report includes the paper score for the assessment year');
+    assert.equal(studentPaperResult.result_source, 'paper');
+    assert.equal(studentPaperResult.feedback, 'Current-year paper result');
+    assert.equal((await request('/api/admin/assessments/' + reportAssessment + '/report', schoolAdminB)).status, 404,
+      'a different school cannot open another school assessment report');
+    const historicalAssessmentReport = await request('/api/admin/assessments/' + historicalReportAssessment + '/report', schoolAdminA);
+    assert.equal(historicalAssessmentReport.status, 200, 'historical assessment report remains accessible to its school');
+    assert.equal(historicalAssessmentReport.data.students.find(x => x.student_id === studentA.id).score, '82.00',
+      'historical score remains linked to the completed enrollment year after student promotion');
+
+    // Result-email release is per-assessment, admin-only, and never exposes or stores
+    // the recipient address. Use a closed historical final result so this test
+    // never attempts a real external email delivery.
+    assert.equal((await request('/api/admin/assessments/' + historicalReportAssessment + '/email-release', teacherA, 'PUT', {approved:true})).status, 403,
+      'teachers cannot approve result email release');
+    assert.equal((await request('/api/student/assessments/' + historicalReportAssessment + '/email-result', studentA, 'POST', {email:'student@example.com'})).status, 404,
+      'students cannot request an email before admin approval');
+    const releaseApproval = await request('/api/admin/assessments/' + historicalReportAssessment + '/email-release', schoolAdminA, 'PUT', {approved:true});
+    assert.equal(releaseApproval.status, 200);
+    assert.equal(releaseApproval.data.approved, true);
+    assert.equal((await request('/api/admin/assessments/' + historicalReportAssessment + '/email-release', schoolAdminB, 'PUT', {approved:true})).status, 404,
+      'another school cannot approve this assessment email release');
+    assert.equal((await request('/api/admin/assessments/' + historicalReportAssessment + '/email-release', schoolAdminA, 'PUT', {approved:'yes'})).status, 400,
+      'email release approval requires a boolean');
+    assert.equal((await request('/api/student/assessments/' + historicalReportAssessment + '/email-result', studentA, 'POST', {email:'not-an-email'})).status, 400,
+      'student email address is validated before delivery');
+    const pendingEmail = await request('/api/student/assessments/' + historicalReportAssessment + '/email-result', studentA, 'POST', {email:'student@example.com'});
+    assert.equal(pendingEmail.status, 404, 'admin release alone cannot send a result before teacher approval');
+    await pool.query("UPDATE assessment_results SET teacher_approved=true,teacher_approved_by=$1,teacher_approved_at=now() WHERE assessment_id=$2 AND student_id=$3", [teacherA.id, historicalReportAssessment, studentA.id]);
+    const studentEmailLogs = await pool.query(
+      'SELECT status,provider_message_id FROM assessment_email_delivery_logs WHERE assessment_id=$1 AND student_id=$2',
+      [historicalReportAssessment, studentA.id]
+    );
+    assert.equal(studentEmailLogs.rowCount, 0, 'invalid or unapproved requests do not create delivery records or store an email address');
+
+    // Exercise the successful delivery path with a mocked Brevo response.
+    // The test verifies the address is passed transiently to the provider,
+    // while only delivery metadata is persisted.
+    const emailSent = await request('/api/student/assessments/' + historicalReportAssessment + '/email-result',
+      studentA, 'POST', {email:'student@example.com'});
+    assert.equal(emailSent.status, 200, 'approved final result can be delivered through the isolated mock provider');
+    const sentEmailLog = await pool.query(
+      'SELECT status,provider_message_id FROM assessment_email_delivery_logs WHERE assessment_id=$1 AND student_id=$2',
+      [historicalReportAssessment, studentA.id]
+    );
+    assert.equal(sentEmailLog.rows[0].status, 'sent');
+    assert.equal(sentEmailLog.rows[0].provider_message_id, 'mock-brevo-message-id');
+    assert.equal((await request('/api/student/assessments/' + historicalReportAssessment + '/email-result',
+      studentA, 'POST', {email:'another@example.com'})).status, 409,
+      'a successful result email cannot be sent a second time');
+
+    const releaseRevoke = await request('/api/admin/assessments/' + historicalReportAssessment + '/email-release', schoolAdminA, 'PUT', {approved:false});
+    assert.equal(releaseRevoke.status, 200);
+    assert.equal(releaseRevoke.data.approved, false);
+    assert.equal((await request('/api/student/assessments/' + historicalReportAssessment + '/email-result', studentA, 'POST', {email:'student@example.com'})).status, 404,
+      'revoking admin approval immediately blocks later student email requests');
+
+    const extraHistoricalMonthly = (await pool.query(
+      "INSERT INTO assessments(school_id,academic_year,teacher_id,assignment_id,book_id,grade,section,assessment_type,title,delivery_mode,max_score,status) VALUES($1,'2026-2027',$2,$3,$4,'Grade 6','A','monthly','Historical monthly test','paper',20,'closed') RETURNING id",
+      [schoolA, teacherA.id, assignmentA, bookA]
+    )).rows[0].id;
+    await pool.query(
+      "INSERT INTO assessment_results(assessment_id,school_id,academic_year,student_id,result_source,score,max_score,recorded_by,feedback,teacher_approved,teacher_approved_by,teacher_approved_at) VALUES($1,$2,'2026-2027',$3,'paper',16,20,$4,'Historical monthly result',true,$5,now())",
+      [extraHistoricalMonthly, schoolA, studentA.id, schoolAdminA.id, teacherA.id]
+    );
+    const annualReport = await request('/api/admin/annual-grade-report?academic_year=2026-2027&grade=Grade%206&section=A', schoolAdminA);
+    assert.equal(annualReport.status, 200, 'school admin can open the annual grade report for a selected historical year and class');
+    const annualStudentBook = annualReport.data.rows.find(x => x.student_id === studentA.id && x.book_id === bookA);
+    assert.ok(annualStudentBook, 'annual report groups student results by course');
+    assert.equal(annualStudentBook.monthly_exam_count, 1);
+    assert.equal(annualStudentBook.monthly_recorded_count, 1);
+    assert.equal(annualStudentBook.monthly_score, '16.00');
+    assert.equal(annualStudentBook.monthly_max_score, '20.00');
+    assert.equal(annualStudentBook.final_exam_count, 1);
+    assert.equal(annualStudentBook.final_score, '82.00');
+    assert.equal(annualStudentBook.result_status, 'complete');
+    assert.equal((await request('/api/admin/annual-grade-report?academic_year=20xx-2027', schoolAdminA)).status, 400,
+      'annual report rejects an invalid academic year');
+    assert.equal((await request('/api/admin/annual-grade-report', teacherA)).status, 403,
+      'teachers cannot access the school annual grade report');
+    assert.equal((await request('/api/admin/annual-grade-report?academic_year=2026-2027', schoolAdminB)).data.rows.length, 0,
+      'annual grade report is isolated by school');
+    const excelResponse = await fetch(base + '/api/admin/export/students.xlsx?academic_year=2026-2027&grade=Grade%206&section=A', {
+      headers: { authorization: 'Bearer ' + token(schoolAdminA) }
+    });
+    assert.equal(excelResponse.status, 200, 'school admin can download the Excel workbook');
+    assert.match(excelResponse.headers.get('content-type') || '', /spreadsheetml\.sheet/, 'export uses the XLSX content type');
+    assert.match(excelResponse.headers.get('content-disposition') || '', /\.xlsx/, 'export is named as an Excel workbook');
+    const excelBytes = Buffer.from(await excelResponse.arrayBuffer());
+    assert.equal(excelBytes.subarray(0, 4).toString('hex'), '504b0304', 'export is a valid ZIP-based XLSX package');
+    const excelStudentName = (await pool.query('SELECT full_name FROM users WHERE id=$1', [studentA.id])).rows[0].full_name;
+    assert.ok(excelBytes.includes(Buffer.from(excelStudentName)), 'workbook contains the selected school student');
+    assert.equal((await request('/api/admin/export/students.xlsx?academic_year=20xx-2027', schoolAdminA)).status, 400,
+      'Excel export rejects an invalid academic year');
+    assert.equal((await request('/api/admin/export/students.xlsx?academic_year=2026-2027', teacherA)).status, 403,
+      'teachers cannot download student and grade exports');
+    const otherSchoolExcel = await fetch(base + '/api/admin/export/students.xlsx?academic_year=2026-2027', {
+      headers: { authorization: 'Bearer ' + token(schoolAdminB) }
+    });
+    assert.equal(otherSchoolExcel.status, 200);
+    const otherSchoolBytes = Buffer.from(await otherSchoolExcel.arrayBuffer());
+    assert.equal(otherSchoolBytes.includes(Buffer.from(excelStudentName)), false,
+      'Excel export never includes students from another school');
+
+    // Teacher grading and paper-score entry are restricted to the teacher who
+    // owns the assessment; student and unrelated teacher roles cannot write.
+    const unrelatedTeacherA = await addUser(schoolA, 'Unrelated Teacher A ' + randomUUID(), 'teacher');
+    const deniedPaperByOtherTeacher = await request('/api/teacher/assessments/' + reportAssessment + '/paper-results', unrelatedTeacherA, 'POST', {
+      results: [{ student_id: studentA.id, score: 18, feedback: 'Unauthorized edit' }]
+    });
+    assert.equal(deniedPaperByOtherTeacher.status, 404, 'another teacher in the same school cannot enter paper results for this assessment');
+    const deniedPaperByForeignTeacher = await request('/api/teacher/assessments/' + reportAssessment + '/paper-results', teacherB, 'POST', {
+      results: [{ student_id: studentA.id, score: 18 }]
+    });
+    assert.equal(deniedPaperByForeignTeacher.status, 404, 'a teacher from another school cannot enter paper results');
+    const deniedPaperByStudent = await request('/api/teacher/assessments/' + reportAssessment + '/paper-results', studentA, 'POST', {
+      results: [{ student_id: studentA.id, score: 18 }]
+    });
+    assert.equal(deniedPaperByStudent.status, 403, 'students cannot enter paper results');
+    assert.equal((await request('/api/teacher/assessments/' + reportAssessment + '/results/' + studentA.id + '/approve', unrelatedTeacherA, 'POST')).status, 404,
+      'another teacher cannot approve this result');
+    assert.equal((await request('/api/teacher/assessments/' + reportAssessment + '/results/' + studentA.id + '/approve', studentA, 'POST')).status, 403,
+      'students cannot approve their own results');
+    const approvedPaper = await request('/api/teacher/assessments/' + reportAssessment + '/results/' + studentA.id + '/approve', teacherA, 'POST');
+    assert.equal(approvedPaper.status, 200, 'the assessment owner can explicitly approve a result');
+    assert.equal(approvedPaper.data.teacher_approved, true);
+    const savedPaperUpdate = await request('/api/teacher/assessments/' + reportAssessment + '/paper-results', teacherA, 'POST', {
+      results: [{ student_id: studentA.id, score: 19, feedback: 'Verified paper score update' }]
+    });
+    assert.equal(savedPaperUpdate.status, 200, 'the assessment owner can record paper results for an enrolled student');
+    assert.equal(savedPaperUpdate.data.saved[0].score, '19.00');
+    const paperResultAfterUpdate = await pool.query(
+      'SELECT score,recorded_by,feedback,teacher_approved,teacher_approved_by FROM assessment_results WHERE assessment_id=$1 AND student_id=$2',
+      [reportAssessment, studentA.id]
+    );
+    assert.deepEqual([paperResultAfterUpdate.rows[0].score, paperResultAfterUpdate.rows[0].recorded_by, paperResultAfterUpdate.rows[0].feedback, paperResultAfterUpdate.rows[0].teacher_approved, paperResultAfterUpdate.rows[0].teacher_approved_by],
+      ['19.00', teacherA.id, 'Verified paper score update', true, teacherA.id],
+      'paper result updates are attributed to the authorized teacher');
+
+    const essayAssessment = (await pool.query(
+      "INSERT INTO assessments(school_id,academic_year,teacher_id,assignment_id,book_id,grade,section,assessment_type,title,delivery_mode,max_score,max_attempts,status) VALUES($1,'2027-2028',$2,$3,$4,'Grade 6','A','midterm','Essay grading authorization test','online',10,1,'published') RETURNING id",
+      [schoolA, teacherA.id, assignmentA, bookA]
+    )).rows[0].id;
+    const essayQuestion = (await pool.query(
+      "INSERT INTO assessment_questions(assessment_id,question_text,question_type,options,points,position) VALUES($1,'Explain your answer','essay','[]'::jsonb,10,1) RETURNING id",
+      [essayAssessment]
+    )).rows[0].id;
+    const essayAttempt = (await pool.query(
+      "INSERT INTO assessment_attempts(assessment_id,school_id,academic_year,student_id,attempt_number,status,submitted_at) VALUES($1,$2,'2027-2028',$3,1,'submitted',now()) RETURNING id",
+      [essayAssessment, schoolA, studentA.id]
+    )).rows[0].id;
+    await pool.query(
+      "INSERT INTO assessment_answers(attempt_id,question_id,answer_text) VALUES($1,$2,'My essay answer')",
+      [essayAttempt, essayQuestion]
+    );
+    assert.equal((await request('/api/teacher/assessments/attempts/' + essayAttempt + '/grade', unrelatedTeacherA, 'POST', {
+      score: 8, feedback: 'Unauthorized grading'
+    })).status, 404, 'another teacher cannot grade an attempt they do not own');
+    assert.equal((await request('/api/teacher/assessments/attempts/' + essayAttempt + '/grade', studentA, 'POST', {
+      score: 8, feedback: 'Student grading'
+    })).status, 403, 'students cannot grade assessment attempts');
+    const gradedEssay = await request('/api/teacher/assessments/attempts/' + essayAttempt + '/grade', teacherA, 'POST', {
+      score: 8, feedback: 'Good explanation'
+    });
+    assert.equal(gradedEssay.status, 200, 'the owning teacher can grade a submitted essay attempt');
+    assert.equal(gradedEssay.data.score, '8.00');
+    const essayResult = await pool.query(
+      'SELECT score,result_source,recorded_by,teacher_approved,teacher_approved_by FROM assessment_results WHERE assessment_id=$1 AND student_id=$2',
+      [essayAssessment, studentA.id]
+    );
+    assert.deepEqual([essayResult.rows[0].score,essayResult.rows[0].result_source,essayResult.rows[0].recorded_by,essayResult.rows[0].teacher_approved,essayResult.rows[0].teacher_approved_by],
+      ['8.00','online',teacherA.id,true,teacherA.id], 'graded online result is preserved and approved by the teacher in the assessment results ledger');
+
+    // Online assessment security: hide question content before opening, keep
+    // answer keys private, bind attempts to their owner, and enforce duration
+    // and maximum attempts on the server.
+    const futureOnlineAssessment = (await pool.query(
+      "INSERT INTO assessments(school_id,academic_year,teacher_id,assignment_id,book_id,grade,section,assessment_type,title,delivery_mode,duration_minutes,max_score,max_attempts,starts_at,ends_at,status) VALUES($1,'2027-2028',$2,$3,$4,'Grade 6','A','monthly','Future online security test','online',30,10,1,now()+interval '1 hour',now()+interval '2 hours','published') RETURNING id",
+      [schoolA, teacherA.id, assignmentA, bookA]
+    )).rows[0].id;
+    const futureQuestion = (await pool.query(
+      "INSERT INTO assessment_questions(assessment_id,question_text,question_type,options,correct_answer,points,position) VALUES($1,'Which answer is correct?','multiple_choice',$2::jsonb,'A',10,1) RETURNING id",
+      [futureOnlineAssessment, JSON.stringify(['A','B'])]
+    )).rows[0].id;
+    const futureDetails = await request('/api/student/assessments/' + futureOnlineAssessment, studentA);
+    assert.equal(futureDetails.status, 200, 'student can view published assessment details before the exam window');
+    assert.deepEqual(futureDetails.data.questions, [], 'question content stays hidden before the opening time');
+    assert.equal((await request('/api/student/assessments/' + futureOnlineAssessment + '/start', studentA, 'POST', {})).status, 404,
+      'student cannot start an online assessment before its opening time');
+    await pool.query("UPDATE assessments SET starts_at=now()-interval '1 minute',ends_at=now()+interval '1 hour' WHERE id=$1", [futureOnlineAssessment]);
+    const openDetails = await request('/api/student/assessments/' + futureOnlineAssessment, studentA);
+    assert.equal(openDetails.data.questions.length, 1, 'questions become visible during the allowed exam window');
+    assert.equal(Object.hasOwn(openDetails.data.questions[0], 'correct_answer'), false,
+      'student question payload never contains the correct answer');
+    const startedAttempt = await request('/api/student/assessments/' + futureOnlineAssessment + '/start', studentA, 'POST', {});
+    assert.equal(startedAttempt.status, 201, 'eligible student can start an open online assessment');
+    const ownedAttemptId = startedAttempt.data.attempt.id;
+    const foreignAttemptSubmit = await request('/api/student/assessments/' + futureOnlineAssessment + '/submit', studentB, 'POST', {
+      attempt_id: ownedAttemptId, answers: [{ question_id: futureQuestion, answer_text: 'A' }]
+    });
+    assert.equal(foreignAttemptSubmit.status, 404, 'another student cannot submit an attempt they do not own');
+    const closedWindow = (await pool.query(
+      "INSERT INTO assessments(school_id,academic_year,teacher_id,assignment_id,book_id,grade,section,assessment_type,title,delivery_mode,duration_minutes,max_score,max_attempts,starts_at,ends_at,status) VALUES($1,'2027-2028',$2,$3,$4,'Grade 6','A','monthly','Expired duration security test','online',1,10,2,now()-interval '1 hour',now()+interval '1 hour','published') RETURNING id",
+      [schoolA, teacherA.id, assignmentA, bookA]
+    )).rows[0].id;
+    const expiredQuestion = (await pool.query(
+      "INSERT INTO assessment_questions(assessment_id,question_text,question_type,options,correct_answer,points,position) VALUES($1,'Choose A','multiple_choice',$2::jsonb,'A',10,1) RETURNING id",
+      [closedWindow, JSON.stringify(['A','B'])]
+    )).rows[0].id;
+    const expiredStart = await request('/api/student/assessments/' + closedWindow + '/start', studentA, 'POST', {});
+    assert.equal(expiredStart.status, 201);
+    await pool.query("UPDATE assessment_attempts SET started_at=now()-interval '2 minutes' WHERE id=$1", [expiredStart.data.attempt.id]);
+    const expiredSubmit = await request('/api/student/assessments/' + closedWindow + '/submit', studentA, 'POST', {
+      attempt_id: expiredStart.data.attempt.id, answers: [{ question_id: expiredQuestion, answer_text: 'A' }]
+    });
+    assert.equal(expiredSubmit.status, 409, 'server rejects submissions after the allowed attempt duration');
+    const oneAttemptAssessment = (await pool.query(
+      "INSERT INTO assessments(school_id,academic_year,teacher_id,assignment_id,book_id,grade,section,assessment_type,title,delivery_mode,max_score,max_attempts,starts_at,ends_at,status) VALUES($1,'2027-2028',$2,$3,$4,'Grade 6','A','midterm','Maximum attempts security test','online',10,1,now()-interval '1 minute',now()+interval '1 hour','published') RETURNING id",
+      [schoolA, teacherA.id, assignmentA, bookA]
+    )).rows[0].id;
+    const oneAttemptQuestion = (await pool.query(
+      "INSERT INTO assessment_questions(assessment_id,question_text,question_type,options,correct_answer,points,position) VALUES($1,'Choose A','multiple_choice',$2::jsonb,'A',10,1) RETURNING id",
+      [oneAttemptAssessment, JSON.stringify(['A','B'])]
+    )).rows[0].id;
+    const oneAttemptStart = await request('/api/student/assessments/' + oneAttemptAssessment + '/start', studentA, 'POST', {});
+    assert.equal(oneAttemptStart.status, 201);
+    const oneAttemptSubmit = await request('/api/student/assessments/' + oneAttemptAssessment + '/submit', studentA, 'POST', {
+      attempt_id: oneAttemptStart.data.attempt.id, answers: [{ question_id: oneAttemptQuestion, answer_text: 'A' }]
+    });
+    assert.equal(oneAttemptSubmit.status, 201, 'student can submit a valid attempt');
+    assert.equal(oneAttemptSubmit.data.result.score, '10.00', 'objective answers are scored on the server');
+    const objectiveApprovalState = await pool.query('SELECT teacher_approved FROM assessment_results WHERE assessment_id=$1 AND student_id=$2',[oneAttemptAssessment,studentA.id]);
+    assert.equal(objectiveApprovalState.rows[0].teacher_approved,false,'automatic objective grading remains pending until teacher approval');
+    const pendingStudentList = await request('/api/student/assessments', studentA);
+    const pendingStudentResult = pendingStudentList.data.find(x => x.id === oneAttemptAssessment);
+    assert.ok(pendingStudentResult, 'student can still see the published assessment while its result awaits approval');
+    assert.deepEqual([pendingStudentResult.score,pendingStudentResult.result_max_score,pendingStudentResult.result_source], [null,null,null],
+      'student assessment list hides unapproved score, maximum score, and result source');
+    const pendingStudentDetails = await request('/api/student/assessments/' + oneAttemptAssessment, studentA);
+    assert.deepEqual([pendingStudentDetails.data.score,pendingStudentDetails.data.result_max_score,pendingStudentDetails.data.result_feedback], [null,null,null],
+      'student assessment details hide unapproved score, maximum score, and feedback');
+    assert.equal(pendingStudentDetails.data.teacher_approved,false, 'student UI can show that teacher approval is still pending without exposing the score');
+    const pendingStudentHistory = await request('/api/student/assessment-results', studentA);
+    assert.equal(pendingStudentHistory.data.some(x => x.title === 'Maximum attempts security test'), false,
+      'student result history hides unapproved grades');
+    const autoApproved = await request('/api/teacher/assessments/' + oneAttemptAssessment + '/results/' + studentA.id + '/approve', teacherA, 'POST');
+    assert.equal(autoApproved.status,200,'teacher can approve an automatically graded objective result');
+    assert.equal(autoApproved.data.teacher_approved,true);
+    const approvedStudentList = await request('/api/student/assessments', studentA);
+    const approvedStudentResult = approvedStudentList.data.find(x => x.id === oneAttemptAssessment);
+    assert.deepEqual([approvedStudentResult.score,approvedStudentResult.result_max_score], ['10.00','10.00'],
+      'student assessment list reveals the score only after teacher approval');
+    const approvedStudentDetails = await request('/api/student/assessments/' + oneAttemptAssessment, studentA);
+    assert.deepEqual([approvedStudentDetails.data.score,approvedStudentDetails.data.result_max_score], ['10.00','10.00'],
+      'student assessment details reveal the score only after teacher approval');
+    const approvedStudentHistory = await request('/api/student/assessment-results', studentA);
+    assert.ok(approvedStudentHistory.data.some(x => x.title === 'Maximum attempts security test' && x.score === '10.00'),
+      'student result history reveals the grade only after teacher approval');
+    const exceededAttempts = await request('/api/student/assessments/' + oneAttemptAssessment + '/start', studentA, 'POST', {});
+    assert.equal(exceededAttempts.status, 409, 'student cannot exceed the configured maximum attempt count');
+
+    const concurrentAssessment = (await pool.query(
+      "INSERT INTO assessments(school_id,academic_year,teacher_id,assignment_id,book_id,grade,section,assessment_type,title,delivery_mode,max_score,max_attempts,status) VALUES($1,'2027-2028',$2,$3,$4,'Grade 6','A','monthly','Concurrent start security test','online',10,1,'published') RETURNING id",
+      [schoolA, teacherA.id, assignmentA, bookA]
+    )).rows[0].id;
+    await pool.query(
+      "INSERT INTO assessment_questions(assessment_id,question_text,question_type,options,correct_answer,points,position) VALUES($1,'Choose A','multiple_choice',$2::jsonb,'A',10,1)",
+      [concurrentAssessment, JSON.stringify(['A','B'])]
+    );
+    const concurrentStarts = await Promise.all([
+      request('/api/student/assessments/' + concurrentAssessment + '/start', studentA, 'POST', {}),
+      request('/api/student/assessments/' + concurrentAssessment + '/start', studentA, 'POST', {})
+    ]);
+    assert.ok(concurrentStarts.every(x => x.status === 201 || x.status === 200),
+      'simultaneous start requests resume or create an allowed attempt without a race failure');
+    assert.equal(concurrentStarts[0].data.attempt.id, concurrentStarts[1].data.attempt.id,
+      'simultaneous start requests cannot create duplicate attempts for the same student');
+    const concurrentAttemptCount = await pool.query(
+      'SELECT count(*)::int AS count FROM assessment_attempts WHERE assessment_id=$1 AND student_id=$2',
+      [concurrentAssessment, studentA.id]
+    );
+    assert.equal(concurrentAttemptCount.rows[0].count, 1,
+      'database contains exactly one attempt after simultaneous start requests');
+
+    const historicalBook = (await pool.query(
+      'INSERT INTO books(school_id,title,subject,grade,created_by) VALUES($1,$2,$3,$4,$5) RETURNING id',
+      [schoolA, 'Historical assigned book ' + randomUUID(), 'Mathematics', 'Grade 6', schoolAdminA.id]
+    )).rows[0].id;
+    const historicalGradeLink = (await pool.query(
+      "INSERT INTO teacher_assignment_grades(assignment_id,grade,section,book_id,status,academic_year) VALUES($1,'Grade 6','H',$2,'inactive','2026-2027') RETURNING id",
+      [assignmentA, historicalBook]
+    )).rows[0].id;
+    assert.equal((await request('/api/admin/assignments/' + assignmentA + '/grades/' + historicalGradeLink + '/reactivate', schoolAdminA, 'POST')).status, 404,
+      'school admin cannot reactivate an assignment from a previous academic year');
+    assert.equal((await pool.query('SELECT status FROM teacher_assignment_grades WHERE id=$1', [historicalGradeLink])).rows[0].status, 'inactive',
+      'historical assignment remains preserved and inactive after attempted reactivation');
+    const historicalActiveGradeLink = (await pool.query(
+      "INSERT INTO teacher_assignment_grades(assignment_id,grade,section,book_id,status,academic_year) VALUES($1,'Grade 6','I',$2,'active','2026-2027') RETURNING id",
+      [assignmentA, historicalBook]
+    )).rows[0].id;
+    assert.equal((await request('/api/teacher/assignments/' + assignmentA + '/grades/' + historicalActiveGradeLink, schoolAdminA, 'DELETE')).status, 404,
+      'school admin cannot deactivate an assignment from a previous academic year');
+    assert.equal((await pool.query('SELECT status FROM teacher_assignment_grades WHERE id=$1', [historicalActiveGradeLink])).rows[0].status, 'active',
+      'historical active assignment remains unchanged after attempted deactivation');
+    const changeHistoricalBook = await request('/api/books/' + historicalBook, schoolAdminA, 'PUT', {
+      title: 'Historical assigned book', subject: 'Science', grade: 'Grade 7'
+    });
+    assert.equal(changeHistoricalBook.status, 409,
+      'subject or grade cannot change while even an inactive historical assignment references the book');
+
+    const addLesson = async (school, teacher, assignment, book, section, title) => (await pool.query(
+      'INSERT INTO teacher_lesson_sessions(school_id,teacher_id,assignment_id,grade,section,book_id,title,lesson_title,status,lesson_content) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id',
+      [school, teacher, assignment, 'Grade 6', section, book, 'Lesson', title, 'published', 'Integration lesson body']
+    )).rows[0].id;
+    const lessonA = await addLesson(schoolA, teacherA.id, assignmentA, bookA, 'A', 'Section A lesson');
+    const lessonB = await addLesson(schoolA, teacherA.id, assignmentA, bookA, 'B', 'Section B lesson');
+    const lessonC = await addLesson(schoolB, teacherB.id, assignmentB, bookB, 'A', 'School B lesson');
+    await pool.query("INSERT INTO teacher_assignment_grades(assignment_id,grade,section,book_id,status,academic_year) VALUES($1,'Grade 6','A',$2,'active','2026-2027')", [assignmentA, bookA]);
+    const oldYearLesson = (await pool.query("INSERT INTO teacher_lesson_sessions(school_id,teacher_id,assignment_id,grade,section,book_id,title,lesson_title,status,lesson_content,academic_year) VALUES($1,$2,$3,'Grade 6','A',$4,'Old year lesson','Old year lesson','published','This belongs to the previous academic year','2026-2027') RETURNING id", [schoolA, teacherA.id, assignmentA, bookA])).rows[0].id;
+    const oldYearConversation = (await pool.query(
+      "INSERT INTO lesson_conversations(school_id,lesson_id,student_id,teacher_id) VALUES($1,$2,$3,$4) RETURNING id",
+      [schoolA, oldYearLesson, studentA.id, teacherA.id]
+    )).rows[0].id;
+    await pool.query(
+      "INSERT INTO lesson_messages(conversation_id,sender_id,sender_role,message) VALUES($1,$2,'student','Previous-year message')",
+      [oldYearConversation, studentA.id]
+    );
+    const teacherConversations = await request('/api/teacher/conversations', teacherA);
+    assert.equal(teacherConversations.status, 200);
+    assert.equal(teacherConversations.data.some(x => x.conversation_id === oldYearConversation), false,
+      'teacher conversation list excludes lessons from previous academic years');
+    assert.equal((await request('/api/teacher/conversations/' + oldYearConversation + '/messages', teacherA)).status, 404,
+      'teacher cannot read messages from a previous-year lesson');
+    assert.equal((await request('/api/teacher/conversations/' + oldYearConversation + '/messages', teacherA, 'POST', {
+      message: 'Must not send in a previous-year lesson'
+    })).status, 404, 'teacher cannot send messages to a previous-year lesson');
+
+    const lessonsA = await request('/api/student/lessons', studentA);
+    assert.equal(lessonsA.status, 200);
+    assert.deepEqual(lessonsA.data.map(x => x.id), [lessonA], 'student A sees only section A lesson in the current academic year');
+    assert.equal(lessonsA.data.some(x => x.id === oldYearLesson), false, 'student does not see a lesson from the previous academic year even when grade and section match');
+    assert.equal((await request('/api/student/lessons/' + oldYearLesson, studentA)).status, 404, 'previous-year lesson detail is not accessible');
+    const lessonsB = await request('/api/student/lessons', studentB);
+    assert.equal(lessonsB.status, 200);
+    assert.deepEqual(lessonsB.data.map(x => x.id), [lessonB], 'student B sees only section B lesson');
+    const lessonsC = await request('/api/student/lessons', studentC);
+    assert.equal(lessonsC.status, 200);
+    assert.deepEqual(lessonsC.data.map(x => x.id), [lessonC], 'school B sees only its own lesson');
+
+    assert.equal((await request('/api/student/lessons/' + lessonB, studentA)).status, 404);
+    assert.equal((await request('/api/student/lessons/' + lessonC, studentA)).status, 404);
+
+    const sent = await request('/api/student/lessons/' + lessonA + '/messages', studentA, 'POST', { message: 'Please explain this lesson.' });
+    assert.equal(sent.status, 201);
+    assert.equal((await request('/api/student/lessons/' + lessonB + '/messages', studentA)).status, 200);
+    const studentConversationRowsBeforeDisable = await pool.query(
+      'SELECT c.id, COUNT(m.id)::int AS message_count FROM lesson_conversations c LEFT JOIN lesson_messages m ON m.conversation_id=c.id WHERE c.id=$1 GROUP BY c.id',
+      [sent.data.conversation_id]
+    );
+    assert.equal(studentConversationRowsBeforeDisable.rowCount, 1);
+    await pool.query('UPDATE users SET is_active=false WHERE id=$1', [studentA.id]);
+    assert.equal((await request('/api/me', studentA)).status, 401,
+      'disabled student cannot continue using an existing token');
+    assert.equal((await request('/api/student/lessons/' + lessonA + '/messages', studentA)).status, 401,
+      'disabled student cannot read conversation messages');
+    assert.equal((await request('/api/student/lessons/' + lessonA + '/messages', studentA, 'POST', {
+      message: 'Must not send after account deactivation'
+    })).status, 401, 'disabled student cannot send conversation messages');
+    const studentConversationRowsAfterDisable = await pool.query(
+      'SELECT c.id, COUNT(m.id)::int AS message_count FROM lesson_conversations c LEFT JOIN lesson_messages m ON m.conversation_id=c.id WHERE c.id=$1 GROUP BY c.id',
+      [sent.data.conversation_id]
+    );
+    assert.deepEqual(studentConversationRowsAfterDisable.rows, studentConversationRowsBeforeDisable.rows,
+      'deactivating a student preserves conversation and message history');
+    await pool.query('UPDATE users SET is_active=true WHERE id=$1', [studentA.id]);
+    let studentHardDeleteError;
+    try {
+      await pool.query('DELETE FROM users WHERE id=$1', [studentA.id]);
+    } catch (error) {
+      studentHardDeleteError = error;
+    }
+    assert.equal(studentHardDeleteError?.code, '23514',
+      'hard deletion of any user account is blocked; accounts must be deactivated');
+    const retainedConversationHistory = await pool.query(
+      'SELECT c.id, COUNT(m.id)::int AS message_count FROM lesson_conversations c LEFT JOIN lesson_messages m ON m.conversation_id=c.id WHERE c.id=$1 GROUP BY c.id',
+      [sent.data.conversation_id]
+    );
+    assert.deepEqual(retainedConversationHistory.rows, studentConversationRowsBeforeDisable.rows,
+      'conversation and messages remain after a blocked hard-delete attempt');
+    assert.equal((await request('/api/student/lessons/' + lessonC + '/messages', studentA, 'POST', { message: 'Unauthorized' })).status, 404);
+
+    const studentMessageRevokeClient = await pool.connect();
+    try {
+      await studentMessageRevokeClient.query('BEGIN');
+      await studentMessageRevokeClient.query(
+        "UPDATE enrollments SET status='inactive' WHERE student_id=$1 AND school_id=$2 AND grade='Grade 6' AND section='A'",
+        [studentA.id, schoolA]
+      );
+      let studentMessageSettled = false;
+      const racingStudentMessage = request('/api/student/lessons/' + lessonA + '/messages', studentA, 'POST', {
+        message: 'Attempt while enrollment is being revoked'
+      }).finally(() => { studentMessageSettled = true; });
+      await new Promise(resolve => setTimeout(resolve, 75));
+      assert.equal(studentMessageSettled, false,
+        'student message waits while enrollment revocation holds its row lock');
+      await studentMessageRevokeClient.query('COMMIT');
+      const racedStudentMessage = await racingStudentMessage;
+      assert.equal(racedStudentMessage.status, 404,
+        'student message is denied when enrollment revocation wins the row-lock race');
+    } catch (e) {
+      await studentMessageRevokeClient.query('ROLLBACK').catch(() => {});
+      throw e;
+    } finally {
+      studentMessageRevokeClient.release();
+    }
+    await pool.query(
+      "UPDATE enrollments SET status='active' WHERE student_id=$1 AND school_id=$2 AND grade='Grade 6' AND section='A'",
+      [studentA.id, schoolA]
+    );
+
+    const scheduledAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+    const scheduled = await request('/api/teacher/lessons/' + lessonA + '/schedule', teacherA, 'POST', {
+      scheduled_at: scheduledAt
+    });
+    assert.equal(scheduled.status, 201, 'owning teacher can schedule their lesson');
+    assert.equal(scheduled.data.lesson_id, lessonA);
+    assert.equal((await request('/api/teacher/lessons/' + lessonA + '/schedule', teacherB, 'POST', {
+      scheduled_at: scheduledAt
+    })).status, 404, 'a teacher from another school cannot schedule this lesson');
+
+    assert.equal((await request('/api/teacher/curriculum', teacherA, 'PUT', {
+      book_id: bookA, active_unit_id: unitB, teacher_guidance: 'Must reject foreign-book unit'
+    })).status, 400, 'teacher cannot select a unit belonging to another book');
+    assert.equal((await request('/api/teacher/curriculum', teacherA, 'PUT', {
+      book_id: bookA, active_unit_id: unitA, teacher_guidance: 'Valid unit'
+    })).status, 200, 'teacher can select a unit belonging to the assigned book');
+
+    await pool.query('UPDATE users SET is_active=false WHERE id=$1', [teacherA.id]);
+    assert.equal((await request('/api/me', teacherA)).status, 401, 'disabled account cannot keep using an existing token');
+    await pool.query('UPDATE users SET is_active=true WHERE id=$1', [teacherA.id]);
+    await pool.query('UPDATE schools SET status=\'suspended\' WHERE id=$1', [schoolA]);
+    assert.equal((await request('/api/me', teacherA)).status, 403, 'users cannot access a suspended school');
+    await pool.query('UPDATE schools SET status=\'active\' WHERE id=$1', [schoolA]);
+
+    const schoolRecordsBeforeDelete = await pool.query(
+      'SELECT (SELECT COUNT(*)::int FROM users WHERE school_id=$1) AS users, (SELECT COUNT(*)::int FROM books WHERE school_id=$1) AS books, (SELECT COUNT(*)::int FROM teacher_lesson_sessions WHERE school_id=$1) AS lessons',
+      [schoolA]
+    );
+    const schoolDeleteAttempt = await pool.query('DELETE FROM schools WHERE id=$1', [schoolA]).catch(error => error);
+    assert.equal(schoolDeleteAttempt.code, '23514', 'hard deletion of a school is forbidden; suspension is the supported action');
+    const schoolStillExists = await pool.query('SELECT id,status FROM schools WHERE id=$1', [schoolA]);
+    assert.equal(schoolStillExists.rowCount, 1, 'school remains after blocked hard-delete');
+    const schoolRecordsAfterDelete = await pool.query(
+      'SELECT (SELECT COUNT(*)::int FROM users WHERE school_id=$1) AS users, (SELECT COUNT(*)::int FROM books WHERE school_id=$1) AS books, (SELECT COUNT(*)::int FROM teacher_lesson_sessions WHERE school_id=$1) AS lessons',
+      [schoolA]
+    );
+    assert.deepEqual(schoolRecordsAfterDelete.rows, schoolRecordsBeforeDelete.rows,
+      'school hard-delete attempt preserves tenant users, books, and lessons');
+
+    const homeworkA = await request('/api/teacher/lessons/' + lessonA + '/homework', teacherA, 'POST', {
+      title: 'Section A homework', instructions: 'Answer the question', status: 'published',
+      questions: [{ question_text: 'What is 2 + 2?', question_type: 'text' }]
+    });
+    assert.equal(homeworkA.status, 201);
+    const homeworkB = await request('/api/teacher/lessons/' + lessonB + '/homework', teacherA, 'POST', {
+      title: 'Section B homework', status: 'published',
+      questions: [{ question_text: 'What is 3 + 3?', question_type: 'text' }]
+    });
+    assert.equal(homeworkB.status, 201);
+    const homeworkC = await request('/api/teacher/lessons/' + lessonC + '/homework', teacherB, 'POST', {
+      title: 'School B homework', status: 'published',
+      questions: [{ question_text: 'What is 4 + 4?', question_type: 'text' }]
+    });
+    assert.equal(homeworkC.status, 201);
+
+    const listA = await request('/api/student/homework', studentA);
+    assert.equal(listA.status, 200);
+    assert.deepEqual(listA.data.map(x => x.id), [homeworkA.data.homework.id]);
+    assert.equal((await request('/api/student/homework/' + homeworkB.data.homework.id, studentA)).status, 404);
+    assert.equal((await request('/api/student/homework/' + homeworkC.data.homework.id, studentA)).status, 404);
+
+    const detailA = await request('/api/student/homework/' + homeworkA.data.homework.id, studentA);
+    assert.equal(detailA.status, 200);
+    const submitted = await request('/api/student/homework/' + homeworkA.data.homework.id + '/submit', studentA, 'POST', {
+      answers: [{ question_id: detailA.data.questions[0].id, answer_text: '4' }]
+    });
+    assert.equal(submitted.status, 201);
+    const wrongSectionSubmission = (await pool.query(
+      "INSERT INTO homework_submissions(homework_id,school_id,student_id,status) VALUES($1,$2,$3,'submitted') RETURNING id",
+      [homeworkA.data.homework.id, schoolA, studentB.id]
+    )).rows[0].id;
+    const foreignSchoolSubmission = (await pool.query(
+      "INSERT INTO homework_submissions(homework_id,school_id,student_id,status) VALUES($1,$2,$3,'submitted') RETURNING id",
+      [homeworkA.data.homework.id, schoolA, studentC.id]
+    )).rows[0].id;
+    const mismatchedHomeworkSchoolSubmission = (await pool.query(
+      "INSERT INTO homework_submissions(homework_id,school_id,student_id,status) VALUES($1,$2,$3,'submitted') RETURNING id",
+      [homeworkB.data.homework.id, schoolB, studentC.id]
+    )).rows[0].id;
+
+    const submissions = await request('/api/teacher/homework/' + homeworkA.data.homework.id + '/submissions', teacherA);
+    assert.equal(submissions.status, 200);
+    assert.equal(submissions.data.length, 1, 'teacher sees only submissions from active students in the homework exact section');
+    assert.equal(submissions.data[0].student_id, studentA.id);
+    assert.equal((await request('/api/teacher/homework/submissions/' + wrongSectionSubmission + '/review', teacherA, 'POST', {
+      score: 90, feedback: 'Wrong section must be blocked'
+    })).status, 404, 'teacher cannot grade a submission from another section');
+    assert.equal((await request('/api/teacher/homework/submissions/' + foreignSchoolSubmission + '/review', teacherA, 'POST', {
+      score: 90, feedback: 'Foreign school must be blocked'
+    })).status, 404, 'teacher cannot grade a submission linked to a student from another school');
+    assert.equal((await request('/api/teacher/homework/submissions/' + mismatchedHomeworkSchoolSubmission + '/review', teacherA, 'POST', {
+      score: 90, feedback: 'Homework school mismatch must be blocked'
+    })).status, 404, 'teacher cannot grade a submission whose school differs from its homework');
+    const reviewed = await request('/api/teacher/homework/submissions/' + submissions.data[0].submission_id + '/review', teacherA, 'POST', {
+      score: 100, feedback: 'Correct'
+    });
+    assert.equal(reviewed.status, 200);
+    const retainedSubmission = await pool.query(
+      'SELECT hs.id, hs.score, hs.feedback, COUNT(ha.id)::int AS answer_count FROM homework_submissions hs LEFT JOIN homework_answers ha ON ha.submission_id=hs.id WHERE hs.homework_id=$1 AND hs.student_id=$2 GROUP BY hs.id',
+      [homeworkA.data.homework.id, studentA.id]
+    );
+    assert.equal(retainedSubmission.rowCount, 1, 'student hard-delete protection preserves the homework submission and grade');
+    assert.equal(retainedSubmission.rows[0].score, '100.00');
+    assert.equal(retainedSubmission.rows[0].answer_count, 1, 'student hard-delete protection preserves submitted answers');
+    const homeworkDeleteAttempt = await pool.query('DELETE FROM lesson_homework WHERE id=$1', [homeworkA.data.homework.id]).catch(error => error);
+    assert.equal(homeworkDeleteAttempt.code, '23503', 'homework with a student submission cannot be deleted');
+    const answeredQuestionDeleteAttempt = await pool.query('DELETE FROM homework_questions WHERE id=$1', [detailA.data.questions[0].id]).catch(error => error);
+    assert.equal(answeredQuestionDeleteAttempt.code, '23503', 'a question with a submitted answer cannot be deleted');
+    const conversationLesson = (await pool.query('SELECT lesson_id FROM lesson_conversations WHERE id=$1', [sent.data.conversation_id])).rows[0];
+    const lessonDeleteAttempt = await pool.query('DELETE FROM teacher_lesson_sessions WHERE id=$1', [conversationLesson.lesson_id]).catch(error => error);
+    assert.equal(lessonDeleteAttempt.code, '23503', 'a lesson with conversation or homework history cannot be deleted');
+    const retainedAfterParentDeleteAttempts = await pool.query(
+      'SELECT hs.id, hs.score, hs.feedback, COUNT(ha.id)::int AS answer_count FROM homework_submissions hs LEFT JOIN homework_answers ha ON ha.submission_id=hs.id WHERE hs.homework_id=$1 AND hs.student_id=$2 GROUP BY hs.id',
+      [homeworkA.data.homework.id, studentA.id]
+    );
+    assert.deepEqual(retainedAfterParentDeleteAttempts.rows, retainedSubmission.rows,
+      'blocked parent deletion attempts preserve submission, grade, and answer');
+    const overwrite = await request('/api/student/homework/' + homeworkA.data.homework.id + '/submit', studentA, 'POST', {
+      answers: [{ question_id: detailA.data.questions[0].id, answer_text: 'Changed answer' }]
+    });
+    assert.equal(overwrite.status, 409, 'a reviewed submission must not be overwritten');
+
+    const revokeClient = await pool.connect();
+    try {
+      await revokeClient.query('BEGIN');
+      await revokeClient.query(
+        "UPDATE teacher_assignment_grades SET status='inactive' WHERE assignment_id=$1 AND book_id=$2 AND grade='Grade 6' AND section='A' AND academic_year='2027-2028'",
+        [assignmentA, bookA]
+      );
+      let submissionSettled = false;
+      const racingSubmission = request('/api/student/homework/' + homeworkA.data.homework.id + '/submit', studentA, 'POST', {
+        answers: [{ question_id: detailA.data.questions[0].id, answer_text: 'Attempt during revocation' }]
+      }).finally(() => { submissionSettled = true; });
+      await new Promise(resolve => setTimeout(resolve, 75));
+      assert.equal(submissionSettled, false, 'submission waits while the assignment revocation transaction holds its row lock');
+      await revokeClient.query('COMMIT');
+      const raced = await racingSubmission;
+      assert.equal(raced.status, 404, 'submission is denied when assignment revocation wins the row-lock race');
+    } catch (e) {
+      await revokeClient.query('ROLLBACK').catch(() => {});
+      throw e;
+    } finally {
+      revokeClient.release();
+    }
+    await pool.query(
+      "UPDATE teacher_assignment_grades SET status='active' WHERE assignment_id=$1 AND book_id=$2 AND grade='Grade 6' AND section='A' AND academic_year='2027-2028'",
+      [assignmentA, bookA]
+    );
+
+    await pool.query("UPDATE teacher_assignment_grades SET status='inactive' WHERE assignment_id=$1 AND book_id=$2 AND grade='Grade 6' AND section='A' AND academic_year='2027-2028'", [assignmentA, bookA]);
+    const teacherConversationsAfterRevocation = await request('/api/teacher/conversations', teacherA);
+    assert.equal(teacherConversationsAfterRevocation.status, 200);
+    assert.equal(teacherConversationsAfterRevocation.data.some(x => x.conversation_id === sent.data.conversation_id), false,
+      'teacher conversation list must hide conversations after the exact grade/section assignment is revoked');
+    assert.equal((await request('/api/teacher/conversations/' + sent.data.conversation_id + '/messages', teacherA)).status, 404,
+      'teacher cannot read conversation messages after assignment revocation');
+    assert.equal((await request('/api/teacher/conversations/' + sent.data.conversation_id + '/messages', teacherA, 'POST', {
+      message: 'Must be blocked after revocation'
+    })).status, 404, 'teacher cannot send conversation messages after assignment revocation');
+
+
+    assert.equal((await request('/api/teacher/lessons', teacherA)).data.some(x => x.id === lessonA), false,
+      'teacher lesson list hides lessons after exact assignment revocation');
+    assert.equal((await request('/api/teacher/lessons/' + lessonA, teacherA)).status, 404,
+      'teacher cannot read lesson details after assignment revocation');
+    assert.equal((await request('/api/teacher/lessons/' + lessonA, teacherA, 'PUT', {
+      title: 'Blocked', lesson_title: 'Blocked', status: 'published', content: 'Blocked'
+    })).status, 404, 'teacher cannot edit lesson after assignment revocation');
+    assert.equal((await request('/api/teacher/lessons/' + lessonA + '/notes', teacherA, 'POST', {
+      content: 'Blocked note'
+    })).status, 404, 'teacher cannot add notes after assignment revocation');
+    assert.equal((await request('/api/teacher/lessons/' + lessonA + '/notes/' + randomUUID(), teacherA, 'DELETE')).status, 404,
+      'teacher cannot delete lesson notes after assignment revocation');
+    assert.equal((await request('/api/teacher/lessons/' + lessonA + '/schedule', teacherA, 'POST', {
+      scheduled_at: new Date(Date.now() + 48 * 60 * 60 * 1000).toISOString()
+    })).status, 404, 'teacher cannot schedule lesson after assignment revocation');
+    assert.equal((await request('/api/teacher/schedule', teacherA)).data.some(x => x.lesson_id === lessonA), false,
+      'teacher schedule hides lessons after assignment revocation');
+    const teacherHomeworkAfterRevocation = await request('/api/teacher/homework', teacherA);
+    assert.equal(teacherHomeworkAfterRevocation.status, 200);
+    assert.equal(teacherHomeworkAfterRevocation.data.some(x => x.id === homeworkA.data.homework.id), false,
+      'teacher homework list must hide work after the exact grade/section assignment is revoked');
+    assert.equal((await request('/api/teacher/homework/' + homeworkA.data.homework.id + '/submissions', teacherA)).status, 404,
+      'teacher cannot read submissions after assignment revocation');
+    assert.equal((await request('/api/teacher/homework/submissions/' + submissions.data[0].submission_id + '/review', teacherA, 'POST', {
+      score: 90, feedback: 'Must be blocked after revocation'
+    })).status, 404, 'teacher cannot change grades after assignment revocation');
+    assert.equal((await request('/api/teacher/lessons/' + lessonA + '/homework', teacherA, 'POST', {
+      title: 'Must not be created after revocation', status: 'published',
+      questions: [{ question_text: 'Unauthorized homework' }]
+    })).status, 404, 'teacher cannot create homework after assignment revocation');
+    const adminAssignmentsWhileInactive = await request('/api/admin/assignments', schoolAdminA);
+    assert.equal(adminAssignmentsWhileInactive.status, 200);
+    const inactiveGradeRow = adminAssignmentsWhileInactive.data.find(x => x.grade_link_id && x.grade_status === 'inactive' && x.teacher_id === teacherA.id);
+    assert.ok(inactiveGradeRow, 'school admin can still see the inactive assignment to restore it');
+    const gradeA = (await pool.query(
+      "SELECT id FROM teacher_assignment_grades WHERE assignment_id=$1 AND book_id=$2 AND grade='Grade 6' AND section='A' AND academic_year='2027-2028'",
+      [assignmentA, bookA]
+    )).rows[0].id;
+    const gradeB = (await pool.query(
+      "SELECT id FROM teacher_assignment_grades WHERE assignment_id=$1 AND book_id=$2 AND grade='Grade 6' AND section='A'",
+      [assignmentB, bookB]
+    )).rows[0].id;
+    assert.equal((await request('/api/admin/assignments/' + assignmentB + '/grades/' + gradeB + '/reactivate', schoolAdminA, 'POST')).status, 404,
+      'school admin cannot reactivate an assignment from another school');
+    assert.equal((await request('/api/admin/assignments/' + assignmentA + '/grades/' + gradeA + '/reactivate', teacherA, 'POST')).status, 403,
+      'teacher cannot reactivate grade assignments');
+    const reactivated = await request('/api/admin/assignments/' + assignmentA + '/grades/' + gradeA + '/reactivate', schoolAdminA, 'POST');
+    assert.equal(reactivated.status, 200, 'school admin can reactivate the exact grade/section assignment');
+    const teacherAssignmentsAfterRestore = await request('/api/teacher/assignments', teacherA);
+    assert.equal(teacherAssignmentsAfterRestore.status, 200);
+    assert.ok(teacherAssignmentsAfterRestore.data.some(x => x.assignment_id === assignmentA && x.grade === 'Grade 6' && x.section === 'A'),
+      'reactivated assignment becomes available to its teacher again');
+    const studentLessonsAfterRestore = await request('/api/student/lessons', studentA);
+    assert.equal(studentLessonsAfterRestore.status, 200);
+    assert.ok(studentLessonsAfterRestore.data.some(x => x.id === lessonA),
+      'students in the exact section regain access after reactivation');
+    assert.equal((await request('/api/student/lessons', studentB)).data.some(x => x.id === lessonA), false,
+      'reactivation does not grant the lesson to another section');
+    const adminAssignments = await request('/api/admin/assignments', schoolAdminA);
+    assert.equal(adminAssignments.status, 200);
+    assert.equal(adminAssignments.data.find(x => x.grade_link_id === gradeA).grade_status, 'active',
+      'admin assignment list reflects the restored active state');
+  } finally {
+    if (enrollmentFailureTrigger && enrollmentFailureFunction) {
+      await pool.query(`DROP TRIGGER IF EXISTS ${enrollmentFailureTrigger} ON enrollments`).catch(() => {});
+      await pool.query(`DROP FUNCTION IF EXISTS ${enrollmentFailureFunction}()`).catch(() => {});
+    }
+    for (const schoolId of createdSchoolIds) {
+      await pool.query('DELETE FROM schools WHERE id=$1', [schoolId]).catch(() => {});
+    }
+    await pool.end();
+  }
+});
