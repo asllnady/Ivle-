@@ -1340,6 +1340,23 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     });
     assert.equal(unauthorizedRetirementExecute.status, 403,
       'only platform administrators can execute school content retirement');
+    const fingerprintFixture = (await pool.query(
+      'SELECT id,stage_name FROM enrollments WHERE school_id=$1 ORDER BY id LIMIT 1',
+      [schoolA]
+    )).rows[0];
+    assert.ok(fingerprintFixture, 'school has an enrollment row for snapshot fingerprint testing');
+    await pool.query(
+      "UPDATE enrollments SET stage_name=COALESCE(stage_name,'') || ' changed' WHERE id=$1",
+      [fingerprintFixture.id]
+    );
+    const sameCountChangedDataExecute = await request('/api/schools/' + schoolA + '/retirement-execute', platformAdmin, 'POST', {
+      fingerprint: retirementPreviewBeforeExecute.data.fingerprint,
+      confirm_school_name: retirementPreviewBeforeExecute.data.name
+    });
+    assert.equal(sameCountChangedDataExecute.status, 409,
+      'retirement rejects same-count content changes after the preview snapshot');
+    await pool.query('UPDATE enrollments SET stage_name=$2 WHERE id=$1',
+      [fingerprintFixture.id, fingerprintFixture.stage_name]);
     const staleRetirementExecute = await request('/api/schools/' + schoolA + '/retirement-execute', platformAdmin, 'POST', {
       fingerprint: 'stale-fingerprint',
       confirm_school_name: retirementPreviewBeforeExecute.data.name
