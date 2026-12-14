@@ -172,7 +172,6 @@ const schoolRetirementSnapshotQueries = [
  ['assessment_email_delivery_logs', 'SELECT to_jsonb(t) AS row_json FROM assessment_email_delivery_logs t WHERE t.school_id=$1'],
  ['assessment_audience', 'SELECT to_jsonb(t) AS row_json FROM assessment_audience t WHERE t.school_id=$1']
 ];
-const schoolRetirementWriteLockTables = schoolRetirementSnapshotQueries.map(([table])=>table).filter(table=>table!=='schools').sort();
 async function getSchoolRetirementInventory(client,schoolId){
  const result=await client.query(`SELECT s.id AS school_id,s.name,s.status,
   jsonb_build_object(
@@ -241,11 +240,16 @@ app.post('/api/schools/:id/retirement-execute',auth,allow('super_admin'),async(r
  const client=await pool.connect();
  try{
   await client.query('BEGIN ISOLATION LEVEL SERIALIZABLE');
-  await client.query('LOCK TABLE '+schoolRetirementWriteLockTables.join(', ')+' IN SHARE ROW EXCLUSIVE MODE');
   const locked=await client.query('SELECT id,name,status FROM schools WHERE id=$1 FOR UPDATE',[req.params.id]);
   if(!locked.rowCount){await client.query('ROLLBACK');return res.status(404).json({error:'school_not_found'});}
   const school=locked.rows[0];
   if(confirmedName!==school.name){await client.query('ROLLBACK');return res.status(400).json({error:'school_name_confirmation_mismatch'});}
+  // Lock this school's existing records only. The school row lock also blocks new
+  // rows whose school_id foreign key references this school while retirement runs.
+  for(const [table,sql] of schoolRetirementSnapshotQueries){
+   const lockSql=sql.replace('SELECT to_jsonb(t) AS row_json','SELECT t.ctid')+' ORDER BY t.ctid FOR UPDATE OF t';
+   await client.query(lockSql,[school.id]);
+  }
   const inventory=await getSchoolRetirementInventory(client,school.id);
   if(inventory.fingerprint!==expectedFingerprint){await client.query('ROLLBACK');return res.status(409).json({error:'school_data_changed_since_preview',preview_fingerprint:inventory.fingerprint});}
   const removed={};
