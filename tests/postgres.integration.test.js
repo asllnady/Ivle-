@@ -79,6 +79,7 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     const studentC = await addUser(schoolB, 'Student C ' + randomUUID(), 'student', 'Grade 6', 'A');
 
     const schoolAdminA = await addUser(schoolA, 'School Admin A ' + randomUUID(), 'school_admin');
+    const platformAdmin = await addUser(null, 'Platform Admin ' + randomUUID(), 'super_admin');
     const schoolAdminB = await addUser(schoolB, 'School Admin B ' + randomUUID(), 'school_admin');
     const schoolAdminOther = await addUser(schoolA, 'School Admin Other ' + randomUUID(), 'school_admin');
 
@@ -117,7 +118,33 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     const promotionRoster = await request('/api/admin/students/promotion-roster?academic_year=2026-2027', schoolAdminA);
     assert.equal(promotionRoster.status, 200, 'school admin can view the current-year promotion roster');
     assert.ok(promotionRoster.data.some(x => x.id === newStudent.data.id));
-    const savedStructure = await request('/api/admin/academic-structure', schoolAdminA, 'PUT', { stages: [
+    const ghorfatiCreated = await request('/api/schools', platformAdmin, 'POST', {
+      name: 'غرفتي', admin_full_name: 'Ghrofati Admin', admin_login_id: 'ghorfati-' + randomUUID()
+    });
+    assert.equal(ghorfatiCreated.status, 201, 'the special Ghrofati school receives its default academic structure at creation');
+    createdSchoolIds.push(ghorfatiCreated.data.school.id);
+    assert.deepEqual(ghorfatiCreated.data.academic_structure.map(s => [s.name, s.grades]), [
+      ['المرحلة الأساسية', ['الأول', 'الثاني', 'الثالث', 'الرابع', 'الخامس', 'السادس']],
+      ['المرحلة الإعدادية', ['الأول', 'الثاني', 'الثالث']],
+      ['المرحلة الثانوية', ['الأول', 'الثاني', 'الثالث']]
+    ]);
+    const customCreated = await request('/api/schools', platformAdmin, 'POST', {
+      name: 'Custom School ' + randomUUID(), admin_full_name: 'Custom Admin', admin_login_id: 'custom-' + randomUUID(),
+      stages: [{ name: 'Primary', grades: ['Grade 1', 'Grade 2'] }]
+    });
+    assert.equal(customCreated.status, 201, 'developer supplies a custom academic structure for every other school');
+    createdSchoolIds.push(customCreated.data.school.id);
+    assert.deepEqual(customCreated.data.academic_structure.map(s => [s.name, s.grades]), [['Primary', ['Grade 1', 'Grade 2']]]);
+    const missingCustomStructure = await request('/api/schools', platformAdmin, 'POST', {
+      name: 'Missing Structure ' + randomUUID(), admin_full_name: 'Missing Admin', admin_login_id: 'missing-' + randomUUID()
+    });
+    assert.equal(missingCustomStructure.status, 400, 'other schools cannot be created without developer-defined stages');
+    const deniedStructureEdit = await request('/api/admin/academic-structure', schoolAdminA, 'PUT', {
+      school_id: schoolA,
+      stages: [{ name: 'Unauthorized', grades: ['Grade 1'] }]
+    });
+    assert.equal(deniedStructureEdit.status, 403, 'school admin cannot create or modify academic stages');
+    const savedStructure = await request('/api/admin/academic-structure', platformAdmin, 'PUT', { school_id: schoolA, stages: [
       { name: 'Basic', grades: ['الأول', 'الثاني', 'الثالث', 'الرابع', 'الخامس', 'السادس'] },
       { name: 'Preparatory', grades: ['الأول', 'الثاني', 'الثالث'] },
       { name: 'Secondary', grades: ['الأول', 'الثاني', 'الثالث'] }
@@ -194,12 +221,12 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     });
     assert.equal(sameSubjectOtherTeacher.status, 201, 'the same subject and class may be assigned to another teacher');
 
-    const duplicateWithinStage = await request('/api/admin/academic-structure', schoolAdminA, 'PUT', { stages: [
+    const duplicateWithinStage = await request('/api/admin/academic-structure', platformAdmin, 'PUT', { school_id: schoolA, stages: [
       { name: 'Basic', grades: ['الأول', 'الأول'] }
     ] });
     assert.equal(duplicateWithinStage.status, 400, 'duplicate grade labels within the same stage are rejected');
     assert.equal(duplicateWithinStage.data.error, 'invalid_or_duplicate_grade');
-    const restoredPromotionStructure = await request('/api/admin/academic-structure', schoolAdminA, 'PUT', { stages: [
+    const restoredPromotionStructure = await request('/api/admin/academic-structure', platformAdmin, 'PUT', { school_id: schoolA, stages: [
       { name: 'Primary', grades: ['Grade 7'] },
       { name: 'Middle', grades: ['Grade 8', 'Grade 9'] }
     ] });
