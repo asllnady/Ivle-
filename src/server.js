@@ -138,6 +138,41 @@ app.post('/api/auth/change-password',auth,async(req,res)=>{const {password}=req.
 app.get('/api/me',auth,async(req,res)=>{const r=await q('SELECT id,full_name,login_id,role,school_id,grade,section,must_change_password FROM users WHERE id=$1',[req.user.sub]);res.json(r.rows[0]||{})});
 app.get('/api/schools',auth,allow('super_admin'),async(_req,res)=>{const r=await q(`SELECT s.id,s.name,s.school_type,s.status,s.created_at,COUNT(DISTINCT u.id) FILTER(WHERE u.role='school_admin') AS admins,COUNT(DISTINCT u.id) FILTER(WHERE u.role='teacher') AS teachers,COUNT(DISTINCT u.id) FILTER(WHERE u.role='student') AS students FROM schools s LEFT JOIN users u ON u.school_id=s.id GROUP BY s.id ORDER BY s.created_at DESC`);res.json(r.rows)});
 app.patch('/api/schools/:id/status',auth,allow('super_admin'),async(req,res)=>{const {status}=req.body||{};if(!['active','suspended'].includes(status))return res.status(400).json({error:'invalid_school_status'});const r=await q('UPDATE schools SET status=$1 WHERE id=$2 RETURNING id,name,status',[status,req.params.id]);if(!r.rowCount)return res.status(404).json({error:'school_not_found'});res.json(r.rows[0])});
+const schoolRetirementSnapshotQueries = [
+ ['schools', 'SELECT to_jsonb(t) AS row_json FROM schools t WHERE t.id=$1'],
+ ['users', 'SELECT to_jsonb(t) AS row_json FROM users t WHERE t.school_id=$1'],
+ ['school_academic_year_settings', 'SELECT to_jsonb(t) AS row_json FROM school_academic_year_settings t WHERE t.school_id=$1'],
+ ['enrollments', 'SELECT to_jsonb(t) AS row_json FROM enrollments t WHERE t.school_id=$1'],
+ ['books', 'SELECT to_jsonb(t) AS row_json FROM books t WHERE t.school_id=$1'],
+ ['units', 'SELECT to_jsonb(t) AS row_json FROM units t JOIN books p ON p.id=t.book_id WHERE p.school_id=$1'],
+ ['lessons_chunks', 'SELECT to_jsonb(t) AS row_json FROM lessons_chunks t JOIN books p ON p.id=t.book_id WHERE p.school_id=$1'],
+ ['teacher_book_assignments', 'SELECT to_jsonb(t) AS row_json FROM teacher_book_assignments t WHERE t.school_id=$1'],
+ ['school_curriculum_settings', 'SELECT to_jsonb(t) AS row_json FROM school_curriculum_settings t WHERE t.school_id=$1'],
+ ['student_questions', 'SELECT to_jsonb(t) AS row_json FROM student_questions t WHERE t.school_id=$1'],
+ ['teacher_assignments', 'SELECT to_jsonb(t) AS row_json FROM teacher_assignments t WHERE t.school_id=$1'],
+ ['teacher_assignment_grades', 'SELECT to_jsonb(t) AS row_json FROM teacher_assignment_grades t JOIN teacher_assignments p ON p.id=t.assignment_id WHERE p.school_id=$1'],
+ ['teacher_lesson_sessions', 'SELECT to_jsonb(t) AS row_json FROM teacher_lesson_sessions t WHERE t.school_id=$1'],
+ ['whiteboard_pages', 'SELECT to_jsonb(t) AS row_json FROM whiteboard_pages t JOIN teacher_lesson_sessions p ON p.id=t.session_id WHERE p.school_id=$1'],
+ ['teacher_lesson_notes', 'SELECT to_jsonb(t) AS row_json FROM teacher_lesson_notes t JOIN teacher_lesson_sessions p ON p.id=t.session_id WHERE p.school_id=$1'],
+ ['lesson_conversations', 'SELECT to_jsonb(t) AS row_json FROM lesson_conversations t WHERE t.school_id=$1'],
+ ['lesson_messages', 'SELECT to_jsonb(t) AS row_json FROM lesson_messages t JOIN lesson_conversations p ON p.id=t.conversation_id WHERE p.school_id=$1'],
+ ['lesson_schedule', 'SELECT to_jsonb(t) AS row_json FROM lesson_schedule t WHERE t.school_id=$1'],
+ ['lesson_homework', 'SELECT to_jsonb(t) AS row_json FROM lesson_homework t WHERE t.school_id=$1'],
+ ['homework_questions', 'SELECT to_jsonb(t) AS row_json FROM homework_questions t JOIN lesson_homework p ON p.id=t.homework_id WHERE p.school_id=$1'],
+ ['homework_submissions', 'SELECT to_jsonb(t) AS row_json FROM homework_submissions t WHERE t.school_id=$1'],
+ ['homework_answers', 'SELECT to_jsonb(t) AS row_json FROM homework_answers t JOIN homework_submissions p ON p.id=t.submission_id WHERE p.school_id=$1'],
+ ['school_academic_stages', 'SELECT to_jsonb(t) AS row_json FROM school_academic_stages t WHERE t.school_id=$1'],
+ ['school_grade_levels', 'SELECT to_jsonb(t) AS row_json FROM school_grade_levels t WHERE t.school_id=$1'],
+ ['assessments', 'SELECT to_jsonb(t) AS row_json FROM assessments t WHERE t.school_id=$1'],
+ ['assessment_questions', 'SELECT to_jsonb(t) AS row_json FROM assessment_questions t JOIN assessments p ON p.id=t.assessment_id WHERE p.school_id=$1'],
+ ['assessment_attempts', 'SELECT to_jsonb(t) AS row_json FROM assessment_attempts t WHERE t.school_id=$1'],
+ ['assessment_answers', 'SELECT to_jsonb(t) AS row_json FROM assessment_answers t JOIN assessment_attempts p ON p.id=t.attempt_id WHERE p.school_id=$1'],
+ ['assessment_results', 'SELECT to_jsonb(t) AS row_json FROM assessment_results t WHERE t.school_id=$1'],
+ ['assessment_email_releases', 'SELECT to_jsonb(t) AS row_json FROM assessment_email_releases t WHERE t.school_id=$1'],
+ ['assessment_email_delivery_logs', 'SELECT to_jsonb(t) AS row_json FROM assessment_email_delivery_logs t WHERE t.school_id=$1'],
+ ['assessment_audience', 'SELECT to_jsonb(t) AS row_json FROM assessment_audience t WHERE t.school_id=$1']
+];
+const schoolRetirementWriteLockTables = schoolRetirementSnapshotQueries.map(([table])=>table).filter(table=>table!=='schools').sort();
 async function getSchoolRetirementInventory(client,schoolId){
  const result=await client.query(`SELECT s.id AS school_id,s.name,s.status,
   jsonb_build_object(
@@ -181,13 +216,23 @@ async function getSchoolRetirementInventory(client,schoolId){
   FROM schools s WHERE s.id=$1`,[schoolId]);
  if(!result.rowCount)return null;
  const row=result.rows[0];
- const fingerprint=createHash('sha256').update(JSON.stringify({school_id:row.school_id,name:row.name,status:row.status,counts:row.counts})).digest('hex');
+ const snapshot={};
+ for(const [table,sql] of schoolRetirementSnapshotQueries){
+  const rows=await client.query(sql+' ORDER BY to_jsonb(t)::text',[schoolId]);
+  snapshot[table]=rows.rows.map(item=>item.row_json);
+ }
+ const fingerprint=createHash('sha256').update(JSON.stringify({snapshot,counts:row.counts})).digest('hex');
  return {...row,fingerprint};
 }
 app.post('/api/schools/:id/retirement-preview',auth,allow('super_admin'),async(req,res)=>{
- const row=await getSchoolRetirementInventory(pool,req.params.id);
- if(!row)return res.status(404).json({error:'school_not_found'});
- res.json({school_id:row.school_id,name:row.name,status:row.status,counts:row.counts,fingerprint:row.fingerprint,preview_only:true,notice:'هذه معاينة جرد فقط؛ لم يتم حذف أو تعديل أي سجل.'});
+ const client=await pool.connect();
+ try{
+  await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+  const row=await getSchoolRetirementInventory(client,req.params.id);
+  await client.query('COMMIT');
+  if(!row)return res.status(404).json({error:'school_not_found'});
+  res.json({school_id:row.school_id,name:row.name,status:row.status,counts:row.counts,fingerprint:row.fingerprint,preview_only:true,notice:'هذه معاينة جرد فقط؛ لم يتم حذف أو تعديل أي سجل.'});
+ }catch(error){await client.query('ROLLBACK').catch(()=>{});throw error;}finally{client.release();}
 });
 app.post('/api/schools/:id/retirement-execute',auth,allow('super_admin'),async(req,res)=>{
  const expectedFingerprint=String(req.body?.fingerprint||'');
@@ -195,7 +240,8 @@ app.post('/api/schools/:id/retirement-execute',auth,allow('super_admin'),async(r
  if(!expectedFingerprint||!confirmedName)return res.status(400).json({error:'fingerprint_and_school_name_confirmation_required'});
  const client=await pool.connect();
  try{
-  await client.query('BEGIN');
+  await client.query('BEGIN ISOLATION LEVEL SERIALIZABLE');
+  await client.query('LOCK TABLE '+schoolRetirementWriteLockTables.join(', ')+' IN SHARE ROW EXCLUSIVE MODE');
   const locked=await client.query('SELECT id,name,status FROM schools WHERE id=$1 FOR UPDATE',[req.params.id]);
   if(!locked.rowCount){await client.query('ROLLBACK');return res.status(404).json({error:'school_not_found'});}
   const school=locked.rows[0];
