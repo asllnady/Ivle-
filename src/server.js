@@ -136,24 +136,112 @@ app.use('/api/docs',(req,res)=>res.sendFile(new URL('../public/docs.html',import
 app.post('/api/auth/login',async(req,res)=>{try{const {login_id,password}=req.body||{};const r=await q(`SELECT u.*,s.status AS school_status FROM users u LEFT JOIN schools s ON s.id=u.school_id WHERE u.login_id=$1 AND u.is_active=true AND (u.role='super_admin' OR s.status='active')`,[login_id]);if(!r.rowCount||!(await bcrypt.compare(password||'',r.rows[0].password_hash)))return res.status(401).json({error:'invalid_credentials'});const u=r.rows[0];res.json({access_token:tokenFor(u),token_type:'Bearer',expires_in:43200,must_change_password:u.must_change_password,user:{id:u.id,full_name:u.full_name,role:u.role,school_id:u.school_id,grade:u.grade}})}catch(e){res.status(500).json({error:'login_failed'})}});
 app.post('/api/auth/change-password',auth,async(req,res)=>{const {password}=req.body||{};if(typeof password!=='string'||password.length<10)return res.status(400).json({error:'password_min_10_chars'});const hash=await bcrypt.hash(password,12);const updated=await q('UPDATE users SET password_hash=$1,must_change_password=false WHERE id=$2 RETURNING id,school_id,role,grade,section,must_change_password',[hash,req.user.sub]);res.json({ok:true,must_change_password:false,access_token:tokenFor(updated.rows[0]),token_type:'Bearer',expires_in:43200})});
 app.get('/api/me',auth,async(req,res)=>{const r=await q('SELECT id,full_name,login_id,role,school_id,grade,section,must_change_password FROM users WHERE id=$1',[req.user.sub]);res.json(r.rows[0]||{})});
-app.get('/api/schools',auth,allow('super_admin'),async(_req,res)=>{const r=await q(`SELECT s.id,s.name,s.status,s.created_at,COUNT(DISTINCT u.id) FILTER(WHERE u.role='school_admin') AS admins,COUNT(DISTINCT u.id) FILTER(WHERE u.role='teacher') AS teachers,COUNT(DISTINCT u.id) FILTER(WHERE u.role='student') AS students FROM schools s LEFT JOIN users u ON u.school_id=s.id GROUP BY s.id ORDER BY s.created_at DESC`);res.json(r.rows)});
+app.get('/api/schools',auth,allow('super_admin'),async(_req,res)=>{const r=await q(`SELECT s.id,s.name,s.school_type,s.status,s.created_at,COUNT(DISTINCT u.id) FILTER(WHERE u.role='school_admin') AS admins,COUNT(DISTINCT u.id) FILTER(WHERE u.role='teacher') AS teachers,COUNT(DISTINCT u.id) FILTER(WHERE u.role='student') AS students FROM schools s LEFT JOIN users u ON u.school_id=s.id GROUP BY s.id ORDER BY s.created_at DESC`);res.json(r.rows)});
 app.patch('/api/schools/:id/status',auth,allow('super_admin'),async(req,res)=>{const {status}=req.body||{};if(!['active','suspended'].includes(status))return res.status(400).json({error:'invalid_school_status'});const r=await q('UPDATE schools SET status=$1 WHERE id=$2 RETURNING id,name,status',[status,req.params.id]);if(!r.rowCount)return res.status(404).json({error:'school_not_found'});res.json(r.rows[0])});
-app.post('/api/schools',auth,allow('super_admin'),async(req,res)=>{
- const {name,admin_full_name,admin_login_id}=req.body||{};
- if(typeof name!=='string'||!name.trim())return res.status(400).json({error:'name_required'});
- const schoolName=name.trim(),isGhorfati=schoolName.replace(/\s+/g,'')==='غرفتي';
- const defaultStages=[
-  {name:'المرحلة الأساسية',grades:['الأول','الثاني','الثالث','الرابع','الخامس','السادس']},
-  {name:'المرحلة الإعدادية',grades:['الأول','الثاني','الثالث']},
-  {name:'المرحلة الثانوية',grades:['الأول','الثاني','الثالث']}
- ];
- let stages;
- try{stages=cleanAcademicStages(isGhorfati?defaultStages:req.body?.stages);}
- catch(e){return res.status(400).json({error:e.message});}
+async function buildSchoolConversionPreview(client,schoolId,targetType){
+ const school=await client.query(`SELECT s.id,s.school_type,ay.academic_year FROM schools s LEFT JOIN school_academic_year_settings ay ON ay.school_id=s.id WHERE s.id=$1`,[schoolId]);
+ if(!school.rowCount)return {error:'school_not_found'};
+ if(!['annex','kindergarten'].includes(targetType))return {error:'invalid_school_type'};
+ const current=school.rows[0];
+ const conflicts=[];
+ if(current.school_type===targetType)conflicts.push('school_already_has_target_type');
+ if(!current.academic_year)conflicts.push('current_academic_year_not_configured');
+ const year=current.academic_year||'';
+ const [enrollments,assignments,books,sessions,unmatchedSessions,duplicates,fingerprint]=await Promise.all([
+  client.query("SELECT COUNT(*)::int AS count FROM enrollments WHERE school_id=$1 AND academic_year=$2 AND status='active'",[schoolId,year]),
+  client.query("SELECT COUNT(*)::int AS count FROM teacher_assignment_grades ag JOIN teacher_assignments ta ON ta.id=ag.assignment_id AND ta.school_id=$1 AND ta.status='active' WHERE ag.academic_year=$2 AND ag.status='active'",[schoolId,year]),
+  client.query("SELECT COUNT(DISTINCT ag.book_id)::int AS count FROM teacher_assignment_grades ag JOIN teacher_assignments ta ON ta.id=ag.assignment_id AND ta.school_id=$1 AND ta.status='active' WHERE ag.academic_year=$2 AND ag.status='active'",[schoolId,year]),
+  client.query("SELECT COUNT(*)::int AS count FROM teacher_lesson_sessions s JOIN teacher_assignment_grades ag ON ag.assignment_id=s.assignment_id AND ag.book_id=s.book_id AND ag.grade=s.grade AND ag.grade_level_id IS NOT DISTINCT FROM s.grade_level_id AND ag.section IS NOT DISTINCT FROM s.section AND ag.academic_year=s.academic_year AND ag.status='active' JOIN teacher_assignments ta ON ta.id=ag.assignment_id AND ta.school_id=s.school_id AND ta.status='active' WHERE s.school_id=$1 AND s.academic_year=$2",[schoolId,year]),
+  client.query("SELECT COUNT(*)::int AS count FROM teacher_lesson_sessions s LEFT JOIN teacher_assignment_grades ag ON ag.assignment_id=s.assignment_id AND ag.book_id=s.book_id AND ag.grade=s.grade AND ag.grade_level_id IS NOT DISTINCT FROM s.grade_level_id AND ag.section IS NOT DISTINCT FROM s.section AND ag.academic_year=s.academic_year AND ag.status='active' LEFT JOIN teacher_assignments ta ON ta.id=ag.assignment_id AND ta.school_id=s.school_id AND ta.status='active' WHERE s.school_id=$1 AND s.academic_year=$2 AND ta.id IS NULL",[schoolId,year]),
+  client.query("SELECT COUNT(*)::int AS count FROM (SELECT ag.assignment_id,ag.book_id,COALESCE(ag.section,'') AS section FROM teacher_assignment_grades ag JOIN teacher_assignments ta ON ta.id=ag.assignment_id AND ta.school_id=$1 AND ta.status='active' WHERE ag.academic_year=$2 AND ag.status='active' GROUP BY ag.assignment_id,ag.book_id,COALESCE(ag.section,'' ) HAVING COUNT(*)>1) collisions",[schoolId,year]),
+  client.query(`SELECT md5(concat_ws('|',
+   COALESCE((SELECT string_agg(e.id::text||':'||e.grade||':'||COALESCE(e.grade_level_id::text,'')||':'||COALESCE(e.section,''),',' ORDER BY e.id) FROM enrollments e WHERE e.school_id=$1 AND e.academic_year=$2 AND e.status='active'),''),
+   COALESCE((SELECT string_agg(ag.id::text||':'||ag.grade||':'||COALESCE(ag.grade_level_id::text,'')||':'||ag.book_id::text||':'||COALESCE(ag.section,'')||':'||b.grade||':'||COALESCE(b.grade_level_id::text,''),',' ORDER BY ag.id) FROM teacher_assignment_grades ag JOIN teacher_assignments ta ON ta.id=ag.assignment_id AND ta.school_id=$1 AND ta.status='active' JOIN books b ON b.id=ag.book_id AND b.school_id=ta.school_id WHERE ag.academic_year=$2 AND ag.status='active'),''),
+   COALESCE((SELECT string_agg(s.id::text||':'||s.assignment_id::text||':'||s.book_id::text||':'||s.grade||':'||COALESCE(s.grade_level_id::text,'')||':'||COALESCE(s.section,'')||':'||s.status,',' ORDER BY s.id) FROM teacher_lesson_sessions s WHERE s.school_id=$1 AND s.academic_year=$2),'')
+  )) AS fingerprint`,[schoolId,year])
+ ]);
+ if(duplicates.rows[0].count)conflicts.push('duplicate_active_assignment_mappings');
+ if(unmatchedSessions.rows[0].count)conflicts.push('unmatched_current_year_lessons');
+ return {
+  school_id:schoolId,school_type:current.school_type,target_type:targetType,academic_year:year,
+  counts:{active_enrollments:enrollments.rows[0].count,active_assignment_mappings:assignments.rows[0].count,books:books.rows[0].count,current_year_lessons:sessions.rows[0].count,unmatched_current_year_lessons:unmatchedSessions.rows[0].count},
+  fingerprint:fingerprint.rows[0].fingerprint,
+  conflicts
+ };
+}
+app.post('/api/schools/:id/conversion-preview',auth,allow('super_admin'),async(req,res)=>{
+ const targetType=String(req.body?.target_type||'');
+ const preview=await buildSchoolConversionPreview(pool,req.params.id,targetType);
+ if(preview.error)return res.status(preview.error==='school_not_found'?404:400).json({error:preview.error});
+ res.json({...preview,can_convert:preview.conflicts.length===0});
+});
+app.post('/api/schools/:id/convert',auth,allow('super_admin'),async(req,res)=>{
+ const targetType=String(req.body?.target_type||''),expected=req.body?.expected_preview;
+ if(!expected||typeof expected!=='object')return res.status(400).json({error:'conversion_preview_confirmation_required'});
  const client=await pool.connect();
  try{
   await client.query('BEGIN');
-  const r=await client.query('INSERT INTO schools(name) VALUES($1) RETURNING *',[schoolName]);
+  await client.query('SET TRANSACTION ISOLATION LEVEL SERIALIZABLE');
+  const locked=await client.query('SELECT id FROM schools WHERE id=$1 FOR UPDATE',[req.params.id]);
+  if(!locked.rowCount){await client.query('ROLLBACK');return res.status(404).json({error:'school_not_found'});}
+  const preview=await buildSchoolConversionPreview(client,req.params.id,targetType);
+  if(preview.error){await client.query('ROLLBACK');return res.status(400).json({error:preview.error});}
+  const {can_convert:_ignoredCanConvert,...expectedSnapshot}=expected;
+  if(JSON.stringify(expectedSnapshot)!==JSON.stringify(preview)){await client.query('ROLLBACK');return res.status(409).json({error:'conversion_preview_stale',preview});}
+  if(preview.conflicts.length){await client.query('ROLLBACK');return res.status(409).json({error:'conversion_conflicts',conflicts:preview.conflicts,preview});}
+  const stageName=targetType==='kindergarten'?'روضة أطفال':'ملحق دراسي';
+  await persistAcademicStages(client,req.params.id,[{name:stageName,grades:['الوحدة الدراسية']}]);
+  const target=await client.query("SELECT g.id FROM school_grade_levels g JOIN school_academic_stages s ON s.id=g.stage_id AND s.school_id=g.school_id WHERE g.school_id=$1 AND s.name=$2 AND g.name='الوحدة الدراسية' AND g.is_active=true AND s.is_active=true",[req.params.id,stageName]);
+  if(!target.rowCount)throw new Error('conversion_target_unit_creation_failed');
+  const targetLevelId=target.rows[0].id,year=preview.academic_year;
+  await client.query(`UPDATE teacher_lesson_sessions s SET grade='الوحدة الدراسية',grade_level_id=$3,updated_at=now()
+   FROM teacher_assignment_grades ag JOIN teacher_assignments ta ON ta.id=ag.assignment_id AND ta.school_id=$1 AND ta.status='active'
+   WHERE s.school_id=$1 AND s.academic_year=$2 AND ag.academic_year=$2 AND ag.status='active'
+    AND s.assignment_id=ag.assignment_id AND s.book_id=ag.book_id AND s.grade=ag.grade
+    AND s.grade_level_id IS NOT DISTINCT FROM ag.grade_level_id AND s.section IS NOT DISTINCT FROM ag.section`,
+   [req.params.id,year,targetLevelId]);
+  await client.query(`UPDATE books b SET grade='الوحدة الدراسية',grade_level_id=$3
+   WHERE b.school_id=$1 AND b.id IN (
+    SELECT DISTINCT ag.book_id FROM teacher_assignment_grades ag
+    JOIN teacher_assignments ta ON ta.id=ag.assignment_id AND ta.school_id=$1 AND ta.status='active'
+    WHERE ag.academic_year=$2 AND ag.status='active'
+   )`,[req.params.id,year,targetLevelId]);
+  await client.query(`UPDATE enrollments SET grade='الوحدة الدراسية',stage_name=$3,grade_level_id=$4
+   WHERE school_id=$1 AND academic_year=$2 AND status='active'`,[req.params.id,year,stageName,targetLevelId]);
+  await client.query(`UPDATE users u SET grade='الوحدة الدراسية'
+   FROM enrollments e WHERE e.school_id=$1 AND e.academic_year=$2 AND e.status='active'
+    AND e.student_id=u.id AND u.school_id=e.school_id AND u.role='student'`,[req.params.id,year]);
+  await client.query(`UPDATE teacher_assignment_grades ag SET grade='الوحدة الدراسية',grade_level_id=$3
+   FROM teacher_assignments ta WHERE ta.id=ag.assignment_id AND ta.school_id=$1 AND ta.status='active'
+    AND ag.academic_year=$2 AND ag.status='active'`,[req.params.id,year,targetLevelId]);
+  await client.query('UPDATE schools SET school_type=$2 WHERE id=$1',[req.params.id,targetType]);
+  await client.query('COMMIT');
+  res.json({ok:true,school_id:req.params.id,school_type:targetType,academic_year:year,stage_name:stageName,grade:'الوحدة الدراسية',counts:preview.counts,historical_assessments_unchanged:true});
+ }catch(e){
+  await client.query('ROLLBACK');
+  console.error('school_conversion_failed',e);
+  res.status(409).json({error:e.message==='conversion_target_unit_creation_failed'?e.message:'school_conversion_failed'});
+ }finally{client.release();}
+});
+app.post('/api/schools',auth,allow('super_admin'),async(req,res)=>{
+ const {name,admin_full_name,admin_login_id}=req.body||{};
+ if(typeof name!=='string'||!name.trim())return res.status(400).json({error:'name_required'});
+ const schoolName=name.trim();
+ const requestedType=typeof req.body?.school_type==='string'?req.body.school_type:'annex';
+ const hasCustomStages=Array.isArray(req.body?.stages)&&req.body.stages.length>0;
+ const schoolType=hasCustomStages?'custom':requestedType;
+ if(!['annex','kindergarten','custom'].includes(schoolType))return res.status(400).json({error:'invalid_school_type'});
+ if(schoolType==='custom'&&!hasCustomStages)return res.status(400).json({error:'custom_academic_structure_required'});
+ let stages;
+ try{
+  stages=cleanAcademicStages(hasCustomStages?req.body.stages:[
+   {name:schoolType==='kindergarten'?'روضة أطفال':'ملحق دراسي',grades:['الوحدة الدراسية']}
+  ]);
+ }catch(e){return res.status(400).json({error:e.message});}
+ const client=await pool.connect();
+ try{
+  await client.query('BEGIN');
+  const r=await client.query('INSERT INTO schools(name,school_type) VALUES($1,$2) RETURNING *',[schoolName,schoolType]);
   await client.query("INSERT INTO school_academic_year_settings(school_id,academic_year) VALUES($1,'2026-2027')",[r.rows[0].id]);
   await persistAcademicStages(client,r.rows[0].id,stages);
   let school_admin=null;
