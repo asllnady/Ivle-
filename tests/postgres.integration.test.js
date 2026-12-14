@@ -1021,6 +1021,26 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     assert.deepEqual(schoolRecordsAfterDelete.rows, schoolRecordsBeforeDelete.rows,
       'school hard-delete attempt preserves tenant users, books, and lessons');
 
+    const unauthorizedRetirementPreview = await request('/api/schools/' + schoolA + '/retirement-preview', schoolAdminA, 'POST', {});
+    assert.equal(unauthorizedRetirementPreview.status, 403,
+      'only a platform administrator can inspect a school retirement inventory');
+    const retirementPreview = await request('/api/schools/' + schoolA + '/retirement-preview', platformAdmin, 'POST', {});
+    assert.equal(retirementPreview.status, 200, 'platform administrator can inspect a read-only school retirement inventory');
+    assert.equal(retirementPreview.data.preview_only, true, 'retirement preview is explicitly read-only');
+    assert.ok(retirementPreview.data.fingerprint, 'preview includes a fingerprint for a later confirmation flow');
+    assert.ok(retirementPreview.data.counts.accounts >= 6, 'preview counts retained school accounts');
+    assert.ok(retirementPreview.data.counts.books >= 1, 'preview counts school curriculum');
+    assert.ok(retirementPreview.data.counts.lesson_sessions >= 3, 'preview counts lesson sessions');
+    assert.ok(retirementPreview.data.counts.assessments >= 1, 'preview counts historical assessment records');
+    const schoolAfterRetirementPreview = await pool.query(
+      'SELECT name,status FROM schools WHERE id=$1',
+      [schoolA]
+    );
+    assert.equal(schoolAfterRetirementPreview.rows[0].status, 'active',
+      'read-only retirement preview does not suspend or otherwise change the school');
+    assert.equal(schoolAfterRetirementPreview.rows[0].name.startsWith('Integration School A '), true,
+      'read-only retirement preview does not redact the school identity');
+
     const homeworkA = await request('/api/teacher/lessons/' + lessonA + '/homework', teacherA, 'POST', {
       title: 'Section A homework', instructions: 'Answer the question', status: 'published',
       questions: [{ question_text: 'What is 2 + 2?', question_type: 'text' }]
