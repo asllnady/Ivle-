@@ -146,6 +146,7 @@ app.post('/api/schools',auth,allow('super_admin'),async(req,res)=>{
  const hasCustomStages=Array.isArray(req.body?.stages)&&req.body.stages.length>0;
  const schoolType=hasCustomStages?'custom':requestedType;
  if(!['annex','kindergarten','custom'].includes(schoolType))return res.status(400).json({error:'invalid_school_type'});
+ if(schoolType==='custom'&&!hasCustomStages)return res.status(400).json({error:'custom_academic_structure_required'});
  let stages;
  try{
   stages=cleanAcademicStages(hasCustomStages?req.body.stages:[
