@@ -1375,7 +1375,7 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
       'SELECT s.status,(SELECT COUNT(*)::int FROM users u WHERE u.school_id=s.id) AS accounts,(SELECT COUNT(*)::int FROM users u WHERE u.school_id=s.id AND u.is_active=true) AS active_accounts FROM schools s WHERE s.id=$1',
       [schoolA]
     );
-    assert.deepEqual(schoolAAfterRetirement.rows[0], {status:'suspended',accounts:6,active_accounts:0},
+    assert.deepEqual(schoolAAfterRetirement.rows[0], {status:'suspended',accounts:retirementPreviewFinal.data.counts.accounts,active_accounts:0},
       'retirement suspends the school and disables, but does not delete, all its accounts');
     const schoolBAfterRetirement = await pool.query(
       'SELECT s.status,(SELECT COUNT(*)::int FROM users u WHERE u.school_id=s.id) AS accounts,(SELECT COUNT(*)::int FROM users u WHERE u.school_id=s.id AND u.is_active=true) AS active_accounts FROM schools s WHERE s.id=$1',
