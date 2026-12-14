@@ -1319,6 +1319,70 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     assert.ok(!firstSheetXml.includes('Legacy Grade'), 'Excel student roster does not duplicate the student under a historical audience grade');
     assert.equal(firstSheetXml.split(audienceStudentName).length - 1, 1, 'Excel student roster lists the student only once');
     assert.ok(audienceExcelBytes.toString('utf8').includes('Legacy Grade'), 'historical grade snapshots remain in the assessment report worksheets');
+
+    const retirementPreviewBeforeExecute = await request('/api/schools/' + schoolA + '/retirement-preview', platformAdmin, 'POST', {});
+    assert.equal(retirementPreviewBeforeExecute.status, 200);
+    assert.ok(retirementPreviewBeforeExecute.data.counts.removable_homework >= 1,
+      'preview identifies homework without submissions as removable');
+    assert.ok(retirementPreviewBeforeExecute.data.counts.removable_lessons >= 1,
+      'preview identifies lessons without conversations or submitted homework as removable');
+    const unauthorizedRetirementExecute = await request('/api/schools/' + schoolA + '/retirement-execute', schoolAdminA, 'POST', {
+      fingerprint: retirementPreviewBeforeExecute.data.fingerprint,
+      confirm_school_name: retirementPreviewBeforeExecute.data.name
+    });
+    assert.equal(unauthorizedRetirementExecute.status, 403,
+      'only platform administrators can execute school content retirement');
+    const staleRetirementExecute = await request('/api/schools/' + schoolA + '/retirement-execute', platformAdmin, 'POST', {
+      fingerprint: 'stale-fingerprint',
+      confirm_school_name: retirementPreviewBeforeExecute.data.name
+    });
+    assert.equal(staleRetirementExecute.status, 409,
+      'retirement refuses to run when data changed after preview');
+    const wrongNameRetirementExecute = await request('/api/schools/' + schoolA + '/retirement-execute', platformAdmin, 'POST', {
+      fingerprint: retirementPreviewBeforeExecute.data.fingerprint,
+      confirm_school_name: 'Not the school name'
+    });
+    assert.equal(wrongNameRetirementExecute.status, 400,
+      'retirement requires exact school-name confirmation');
+    const retirementPreviewFinal = await request('/api/schools/' + schoolA + '/retirement-preview', platformAdmin, 'POST', {});
+    const schoolBBeforeRetirement = await pool.query(
+      'SELECT s.status,(SELECT COUNT(*)::int FROM users u WHERE u.school_id=s.id) AS accounts,(SELECT COUNT(*)::int FROM users u WHERE u.school_id=s.id AND u.is_active=true) AS active_accounts FROM schools s WHERE s.id=$1',
+      [schoolB]
+    );
+    const retirementExecute = await request('/api/schools/' + schoolA + '/retirement-execute', platformAdmin, 'POST', {
+      fingerprint: retirementPreviewFinal.data.fingerprint,
+      confirm_school_name: retirementPreviewFinal.data.name
+    });
+    assert.equal(retirementExecute.status, 200, 'confirmed school content retirement succeeds transactionally');
+    assert.equal(retirementExecute.data.school_and_accounts_preserved, true,
+      'retirement preserves the school row and account rows');
+    assert.equal(retirementExecute.data.status, 'suspended', 'retirement suspends the school');
+    assert.ok(retirementExecute.data.removed.homework_without_submissions >= 1,
+      'retirement removes homework that has no student submissions');
+    assert.ok(retirementExecute.data.removed.lessons_without_history >= 1,
+      'retirement removes lessons without protected conversation or submitted-homework history');
+    assert.ok(retirementExecute.data.retained.accounts_retained >= 6,
+      'retirement retains all school accounts');
+    assert.ok(retirementExecute.data.retained.assessments_retained >= 1,
+      'retirement retains assessments');
+    assert.ok(retirementExecute.data.retained.attempts_retained >= 1,
+      'retirement retains assessment attempts');
+    assert.ok(retirementExecute.data.retained.results_retained >= 1,
+      'retirement retains assessment results');
+    assert.ok(retirementExecute.data.retained.assessment_audience_retained >= 1,
+      'retirement retains frozen assessment audience history');
+    const schoolAAfterRetirement = await pool.query(
+      'SELECT s.status,(SELECT COUNT(*)::int FROM users u WHERE u.school_id=s.id) AS accounts,(SELECT COUNT(*)::int FROM users u WHERE u.school_id=s.id AND u.is_active=true) AS active_accounts FROM schools s WHERE s.id=$1',
+      [schoolA]
+    );
+    assert.deepEqual(schoolAAfterRetirement.rows[0], {status:'suspended',accounts:6,active_accounts:0},
+      'retirement suspends the school and disables, but does not delete, all its accounts');
+    const schoolBAfterRetirement = await pool.query(
+      'SELECT s.status,(SELECT COUNT(*)::int FROM users u WHERE u.school_id=s.id) AS accounts,(SELECT COUNT(*)::int FROM users u WHERE u.school_id=s.id AND u.is_active=true) AS active_accounts FROM schools s WHERE s.id=$1',
+      [schoolB]
+    );
+    assert.deepEqual(schoolBAfterRetirement.rows, schoolBBeforeRetirement.rows,
+      'retirement does not change another school or its accounts');
   } finally {
     if (enrollmentFailureTrigger && enrollmentFailureFunction) {
       await pool.query(`DROP TRIGGER IF EXISTS ${enrollmentFailureTrigger} ON enrollments`).catch(() => {});
