@@ -147,11 +147,12 @@ async function buildSchoolConversionPreview(client,schoolId,targetType){
  if(current.school_type===targetType)conflicts.push('school_already_has_target_type');
  if(!current.academic_year)conflicts.push('current_academic_year_not_configured');
  const year=current.academic_year||'';
- const [enrollments,assignments,books,sessions,duplicates,fingerprint]=await Promise.all([
+ const [enrollments,assignments,books,sessions,unmatchedSessions,duplicates,fingerprint]=await Promise.all([
   client.query("SELECT COUNT(*)::int AS count FROM enrollments WHERE school_id=$1 AND academic_year=$2 AND status='active'",[schoolId,year]),
   client.query("SELECT COUNT(*)::int AS count FROM teacher_assignment_grades ag JOIN teacher_assignments ta ON ta.id=ag.assignment_id AND ta.school_id=$1 AND ta.status='active' WHERE ag.academic_year=$2 AND ag.status='active'",[schoolId,year]),
   client.query("SELECT COUNT(DISTINCT ag.book_id)::int AS count FROM teacher_assignment_grades ag JOIN teacher_assignments ta ON ta.id=ag.assignment_id AND ta.school_id=$1 AND ta.status='active' WHERE ag.academic_year=$2 AND ag.status='active'",[schoolId,year]),
   client.query("SELECT COUNT(*)::int AS count FROM teacher_lesson_sessions s JOIN teacher_assignment_grades ag ON ag.assignment_id=s.assignment_id AND ag.book_id=s.book_id AND ag.grade=s.grade AND ag.grade_level_id IS NOT DISTINCT FROM s.grade_level_id AND ag.section IS NOT DISTINCT FROM s.section AND ag.academic_year=s.academic_year AND ag.status='active' JOIN teacher_assignments ta ON ta.id=ag.assignment_id AND ta.school_id=s.school_id AND ta.status='active' WHERE s.school_id=$1 AND s.academic_year=$2",[schoolId,year]),
+  client.query("SELECT COUNT(*)::int AS count FROM teacher_lesson_sessions s LEFT JOIN teacher_assignment_grades ag ON ag.assignment_id=s.assignment_id AND ag.book_id=s.book_id AND ag.grade=s.grade AND ag.grade_level_id IS NOT DISTINCT FROM s.grade_level_id AND ag.section IS NOT DISTINCT FROM s.section AND ag.academic_year=s.academic_year AND ag.status='active' LEFT JOIN teacher_assignments ta ON ta.id=ag.assignment_id AND ta.school_id=s.school_id AND ta.status='active' WHERE s.school_id=$1 AND s.academic_year=$2 AND ta.id IS NULL",[schoolId,year]),
   client.query("SELECT COUNT(*)::int AS count FROM (SELECT ag.assignment_id,ag.book_id,COALESCE(ag.section,'') AS section FROM teacher_assignment_grades ag JOIN teacher_assignments ta ON ta.id=ag.assignment_id AND ta.school_id=$1 AND ta.status='active' WHERE ag.academic_year=$2 AND ag.status='active' GROUP BY ag.assignment_id,ag.book_id,COALESCE(ag.section,'' ) HAVING COUNT(*)>1) collisions",[schoolId,year]),
   client.query(`SELECT md5(concat_ws('|',
    COALESCE((SELECT string_agg(e.id::text||':'||e.grade||':'||COALESCE(e.grade_level_id::text,'')||':'||COALESCE(e.section,''),',' ORDER BY e.id) FROM enrollments e WHERE e.school_id=$1 AND e.academic_year=$2 AND e.status='active'),''),
@@ -160,9 +161,10 @@ async function buildSchoolConversionPreview(client,schoolId,targetType){
   )) AS fingerprint`,[schoolId,year])
  ]);
  if(duplicates.rows[0].count)conflicts.push('duplicate_active_assignment_mappings');
+ if(unmatchedSessions.rows[0].count)conflicts.push('unmatched_current_year_lessons');
  return {
   school_id:schoolId,school_type:current.school_type,target_type:targetType,academic_year:year,
-  counts:{active_enrollments:enrollments.rows[0].count,active_assignment_mappings:assignments.rows[0].count,books:books.rows[0].count,current_year_lessons:sessions.rows[0].count},
+  counts:{active_enrollments:enrollments.rows[0].count,active_assignment_mappings:assignments.rows[0].count,books:books.rows[0].count,current_year_lessons:sessions.rows[0].count,unmatched_current_year_lessons:unmatchedSessions.rows[0].count},
   fingerprint:fingerprint.rows[0].fingerprint,
   conflicts
  };
