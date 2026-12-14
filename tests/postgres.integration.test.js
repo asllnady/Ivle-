@@ -141,6 +141,89 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     createdSchoolIds.push(customCreated.data.school.id);
     assert.equal(customCreated.data.school.school_type, 'custom');
     assert.deepEqual(customCreated.data.academic_structure.map(s => [s.name, s.grades]), [['Primary', ['Grade 1', 'Grade 2']]]);
+    const conversionSchoolId = customCreated.data.school.id;
+    const conversionAdmin = await addUser(conversionSchoolId, 'Conversion Admin ' + randomUUID(), 'school_admin');
+    const conversionTeacher = await addUser(conversionSchoolId, 'Conversion Teacher ' + randomUUID(), 'teacher');
+    const conversionStudent = await addUser(conversionSchoolId, 'Conversion Student ' + randomUUID(), 'student', 'Grade 1', 'A');
+    const oldLevel = (await pool.query(
+      "SELECT g.id,g.stage_id FROM school_grade_levels g JOIN school_academic_stages s ON s.id=g.stage_id WHERE g.school_id=$1 AND s.name='Primary' AND g.name='Grade 1'",
+      [conversionSchoolId]
+    )).rows[0];
+    await pool.query(
+      "INSERT INTO enrollments(school_id,student_id,grade,section,academic_year,status,stage_name,grade_level_id) VALUES($1,$2,'Grade 1','A','2026-2027','active','Primary',$3),($1,$2,'Grade 1','A','2025-2026','completed','Primary',$3)",
+      [conversionSchoolId, conversionStudent.id, oldLevel.id]
+    );
+    const conversionBook = (await pool.query(
+      "INSERT INTO books(school_id,title,subject,grade,grade_level_id) VALUES($1,'Conversion Book','Math','Grade 1',$2) RETURNING id",
+      [conversionSchoolId, oldLevel.id]
+    )).rows[0].id;
+    const conversionAssignment = (await pool.query(
+      "INSERT INTO teacher_assignments(school_id,teacher_id,subject,status) VALUES($1,$2,'Math','active') RETURNING id",
+      [conversionSchoolId, conversionTeacher.id]
+    )).rows[0].id;
+    await pool.query(
+      "INSERT INTO teacher_assignment_grades(assignment_id,grade,section,book_id,status,academic_year,grade_level_id) VALUES($1,'Grade 1','A',$2,'active','2026-2027',$3)",
+      [conversionAssignment, conversionBook, oldLevel.id]
+    );
+    const conversionLesson = (await pool.query(
+      "INSERT INTO teacher_lesson_sessions(school_id,teacher_id,assignment_id,grade,section,book_id,title,lesson_title,status,academic_year,grade_level_id) VALUES($1,$2,$3,'Grade 1','A',$4,'Lesson','Old grade lesson','published','2026-2027',$5) RETURNING id",
+      [conversionSchoolId, conversionTeacher.id, conversionAssignment, conversionBook, oldLevel.id]
+    )).rows[0].id;
+    const conversionAssessment = (await pool.query(
+      "INSERT INTO assessments(school_id,academic_year,teacher_id,assignment_id,book_id,grade,section,assessment_type,title,grade_level_id) VALUES($1,'2026-2027',$2,$3,$4,'Grade 1','A','monthly','Historical identity',$5) RETURNING id",
+      [conversionSchoolId, conversionTeacher.id, conversionAssignment, conversionBook, oldLevel.id]
+    )).rows[0].id;
+    const deniedConversionPreview = await request('/api/schools/' + conversionSchoolId + '/conversion-preview', conversionAdmin, 'POST', { target_type: 'annex' });
+    assert.equal(deniedConversionPreview.status, 403, 'school admin cannot preview or convert school structure');
+    const conversionPreview = await request('/api/schools/' + conversionSchoolId + '/conversion-preview', platformAdmin, 'POST', { target_type: 'annex' });
+    assert.equal(conversionPreview.status, 200, 'platform developer can preview conversion');
+    assert.equal(conversionPreview.data.can_convert, true);
+    assert.deepEqual(conversionPreview.data.counts, {
+      active_enrollments: 1, active_assignment_mappings: 1, books: 1, current_year_lessons: 1
+    });
+    const converted = await request('/api/schools/' + conversionSchoolId + '/convert', platformAdmin, 'POST', {
+      target_type: 'annex', expected_preview: conversionPreview.data
+    });
+    assert.equal(converted.status, 200, 'developer confirmation converts the custom school');
+    assert.equal(converted.data.school_type, 'annex');
+    const convertedStructure = await pool.query(
+      "SELECT s.id AS stage_id,s.name AS stage_name,s.is_active AS stage_active,g.id AS grade_id,g.name AS grade_name,g.is_active AS grade_active FROM school_academic_stages s JOIN school_grade_levels g ON g.stage_id=s.id WHERE s.school_id=$1 ORDER BY s.created_at NULLS LAST,s.name",
+      [conversionSchoolId]
+    );
+    const newUnit = convertedStructure.rows.find(x => x.stage_name === 'ملحق دراسي' && x.grade_name === 'الوحدة الدراسية');
+    assert.ok(newUnit && newUnit.stage_active && newUnit.grade_active, 'target one-unit structure is active');
+    const oldStructure = await pool.query(
+      "SELECT s.is_active AS stage_active,g.is_active AS grade_active FROM school_academic_stages s JOIN school_grade_levels g ON g.stage_id=s.id WHERE s.school_id=$1 AND s.name='Primary' AND g.name='Grade 1'",
+      [conversionSchoolId]
+    );
+    assert.equal(oldStructure.rows[0].stage_active, false, 'old stage is deactivated, not deleted');
+    assert.equal(oldStructure.rows[0].grade_active, false, 'old grade is deactivated, not deleted');
+    const convertedEnrollments = await pool.query(
+      'SELECT academic_year,grade,stage_name,grade_level_id,status FROM enrollments WHERE school_id=$1 AND student_id=$2 ORDER BY academic_year',
+      [conversionSchoolId, conversionStudent.id]
+    );
+    assert.equal(convertedEnrollments.rows.find(x => x.academic_year === '2026-2027').grade, 'الوحدة الدراسية');
+    assert.equal(convertedEnrollments.rows.find(x => x.academic_year === '2026-2027').grade_level_id, newUnit.grade_id);
+    assert.equal(convertedEnrollments.rows.find(x => x.academic_year === '2025-2026').grade, 'Grade 1',
+      'prior-year enrollment remains unchanged');
+    const convertedUser = await pool.query('SELECT grade FROM users WHERE id=$1', [conversionStudent.id]);
+    assert.equal(convertedUser.rows[0].grade, 'الوحدة الدراسية');
+    const convertedMapping = await pool.query(
+      'SELECT grade,grade_level_id FROM teacher_assignment_grades WHERE assignment_id=$1 AND academic_year=$2',
+      [conversionAssignment, '2026-2027']
+    );
+    assert.equal(convertedMapping.rows[0].grade, 'الوحدة الدراسية');
+    assert.equal(convertedMapping.rows[0].grade_level_id, newUnit.grade_id);
+    const convertedBook = await pool.query('SELECT grade,grade_level_id FROM books WHERE id=$1', [conversionBook]);
+    assert.equal(convertedBook.rows[0].grade, 'الوحدة الدراسية');
+    assert.equal(convertedBook.rows[0].grade_level_id, newUnit.grade_id);
+    const convertedSession = await pool.query('SELECT grade,grade_level_id FROM teacher_lesson_sessions WHERE id=$1', [conversionLesson]);
+    assert.equal(convertedSession.rows[0].grade, 'الوحدة الدراسية');
+    assert.equal(convertedSession.rows[0].grade_level_id, newUnit.grade_id);
+    const retainedAssessment = await pool.query('SELECT grade,grade_level_id FROM assessments WHERE id=$1', [conversionAssessment]);
+    assert.equal(retainedAssessment.rows[0].grade, 'Grade 1', 'assessment snapshot is not rewritten');
+    assert.equal(retainedAssessment.rows[0].grade_level_id, oldLevel.id, 'historical assessment retains original grade identity');
+
     const explicitAnnex = await request('/api/schools', platformAdmin, 'POST', {
       name: 'Explicit Annex ' + randomUUID(), school_type: 'annex',
       admin_full_name: 'Explicit Annex Admin', admin_login_id: 'explicit-annex-' + randomUUID()
