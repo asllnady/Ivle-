@@ -1,6 +1,7 @@
 import pg from 'pg';
 import { readFile } from 'node:fs/promises';
 import { schema } from '../src/schema.js';
+import { applyAssessmentAudienceMigration } from '../src/assessment-audience-migration.js';
 
 const { Pool } = pg;
 const pool = new Pool({ connectionString: process.env.DATABASE_URL });
@@ -15,6 +16,10 @@ const id = {
  school:'10000000-0000-4000-8000-000000000001',
  teacher:'20000000-0000-4000-8000-000000000001',
  student:'20000000-0000-4000-8000-000000000002',
+ formerResultStudent:'20000000-0000-4000-8000-000000000003',
+ formerAttemptStudent:'20000000-0000-4000-8000-000000000004',
+ assessment:'80000000-0000-4000-8000-000000000001',
+ formerAttempt:'90000000-0000-4000-8000-000000000001',
  book:'30000000-0000-4000-8000-000000000001',
  unit:'40000000-0000-4000-8000-000000000001',
  assignment:'50000000-0000-4000-8000-000000000001',
@@ -25,7 +30,10 @@ try {
  await client.query(legacy);
  await client.query("INSERT INTO schools(id,name) VALUES($1,'CI rehearsal')",[id.school]);
  await client.query(`INSERT INTO users(id,school_id,full_name,login_id,password_hash,role) VALUES
- ($1,$3,'Teacher','ci-teacher','test-hash','teacher'),($2,$3,'Student','ci-student','test-hash','student')`,[id.teacher,id.student,id.school]);
+ ($1,$5,'Teacher','ci-teacher','test-hash','teacher'),
+ ($2,$5,'Student','ci-student','test-hash','student'),
+ ($3,$5,'Former result student','ci-former-result','test-hash','student'),
+ ($4,$5,'Former attempt student','ci-former-attempt','test-hash','student')`,[id.teacher,id.student,id.formerResultStudent,id.formerAttemptStudent,id.school]);
  await client.query(`INSERT INTO enrollments(school_id,student_id,grade,section,academic_year,status)
  VALUES($1,$2,'Grade 1','A','2026-2027','active')`,[id.school,id.student]);
  await client.query(`INSERT INTO books(id,school_id,title,subject,grade,created_by)
@@ -41,6 +49,67 @@ try {
  VALUES($1,$2,'Grade 1','A',$3)`,[id.mapping,id.assignment,id.book]);
  await client.query(`INSERT INTO teacher_lesson_sessions(id,school_id,teacher_id,assignment_id,grade,section,book_id,unit_id,lesson_title)
  VALUES($1,$2,$3,$4,'Grade 1','A',$5,$6,'Lesson 1')`,[id.session,id.school,id.teacher,id.assignment,id.book,id.unit]);
+
+ // Rehearse the standalone audience migration against the current main-branch
+ // schema, before the PR's full schema migration adds the same objects.
+ await client.query(`INSERT INTO assessments(
+  id,school_id,academic_year,teacher_id,assignment_id,book_id,grade,section,
+  assessment_type,title,status
+ ) VALUES($1,$2,'2026-2027',$3,$4,$5,'Grade 1','A','monthly','Audience migration rehearsal','published')`,
+ [id.assessment,id.school,id.teacher,id.assignment,id.book]);
+ await client.query(`INSERT INTO assessment_attempts(
+  id,assessment_id,school_id,academic_year,student_id,attempt_number,status,submitted_at
+ ) VALUES($1,$2,$3,'2026-2027',$4,1,'submitted',now())`,
+ [id.formerAttempt,id.assessment,id.school,id.formerAttemptStudent]);
+ await client.query(`INSERT INTO assessment_results(
+  assessment_id,school_id,academic_year,student_id,result_source,score,max_score,recorded_by
+ ) VALUES($1,$2,'2026-2027',$3,'paper',8,10,$4)`,
+ [id.assessment,id.school,id.formerResultStudent,id.teacher]);
+ const attemptCountBeforeAudienceMigration = (await client.query(
+  'SELECT count(*)::int AS count FROM assessment_attempts WHERE assessment_id=$1',[id.assessment]
+ )).rows[0].count;
+ const resultCountBeforeAudienceMigration = (await client.query(
+  'SELECT count(*)::int AS count FROM assessment_results WHERE assessment_id=$1',[id.assessment]
+ )).rows[0].count;
+ const appliedAudienceMigration = await applyAssessmentAudienceMigration(client);
+ if (!appliedAudienceMigration) throw new Error('Standalone assessment audience migration unexpectedly reported as already applied.');
+ const audienceRows = await client.query(
+  'SELECT student_id,grade_snapshot,section_snapshot,enrollment_status_snapshot FROM assessment_audience WHERE assessment_id=$1 ORDER BY student_id',
+  [id.assessment]
+ );
+ if (audienceRows.rowCount !== 3) throw new Error('Audience migration did not preserve the current enrollee and historical result/attempt students: '+JSON.stringify(audienceRows.rows));
+ const currentAudience = audienceRows.rows.find(row => row.student_id===id.student);
+ const formerResultAudience = audienceRows.rows.find(row => row.student_id===id.formerResultStudent);
+ const formerAttemptAudience = audienceRows.rows.find(row => row.student_id===id.formerAttemptStudent);
+ if (!currentAudience || currentAudience.grade_snapshot!=='Grade 1' || currentAudience.section_snapshot!=='A')
+  throw new Error('Audience migration did not snapshot the exact current enrollment.');
+ if (!formerResultAudience || formerResultAudience.enrollment_status_snapshot!=='completed')
+  throw new Error('Audience migration did not preserve a former student represented by a result.');
+ if (!formerAttemptAudience || formerAttemptAudience.enrollment_status_snapshot!=='completed')
+  throw new Error('Audience migration did not preserve a former student represented by an attempt.');
+ await client.query(
+  "UPDATE enrollments SET grade='Changed Grade',stage_name='Changed Stage' WHERE school_id=$1 AND student_id=$2 AND academic_year='2026-2027'",
+  [id.school,id.student]
+ );
+ const frozenAfterEnrollmentChange = await client.query(
+  'SELECT grade_snapshot,stage_name_snapshot FROM assessment_audience WHERE assessment_id=$1 AND student_id=$2',
+  [id.assessment,id.student]
+ );
+ if (frozenAfterEnrollmentChange.rows[0]?.grade_snapshot!=='Grade 1')
+  throw new Error('Audience snapshot changed after the current enrollment was edited.');
+ const repeatedAudienceMigration = await applyAssessmentAudienceMigration(client);
+ if (repeatedAudienceMigration) throw new Error('Standalone audience migration did not honor its app_migrations marker.');
+ const audienceCountAfterRepeat = (await client.query(
+  'SELECT count(*)::int AS count FROM assessment_audience WHERE assessment_id=$1',[id.assessment]
+ )).rows[0].count;
+ const attemptCountAfterAudienceMigration = (await client.query(
+  'SELECT count(*)::int AS count FROM assessment_attempts WHERE assessment_id=$1',[id.assessment]
+ )).rows[0].count;
+ const resultCountAfterAudienceMigration = (await client.query(
+  'SELECT count(*)::int AS count FROM assessment_results WHERE assessment_id=$1',[id.assessment]
+ )).rows[0].count;
+ if (audienceCountAfterRepeat!==3 || attemptCountAfterAudienceMigration!==attemptCountBeforeAudienceMigration || resultCountAfterAudienceMigration!==resultCountBeforeAudienceMigration)
+  throw new Error('Repeated audience migration changed audience, attempt or result counts.');
  const audited=await client.query(audit);
  const sets=Array.isArray(audited)?audited.filter(x=>x.command==='SELECT'):[audited];
  if (sets.slice(1).some(x=>x.rowCount>0)) throw new Error('Seeded legacy data has pre-migration audit findings: '+JSON.stringify(sets.slice(1).map(x=>x.rows)));
