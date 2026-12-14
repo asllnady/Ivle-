@@ -141,19 +141,21 @@ app.patch('/api/schools/:id/status',auth,allow('super_admin'),async(req,res)=>{c
 app.post('/api/schools',auth,allow('super_admin'),async(req,res)=>{
  const {name,admin_full_name,admin_login_id}=req.body||{};
  if(typeof name!=='string'||!name.trim())return res.status(400).json({error:'name_required'});
- const schoolName=name.trim(),isGhorfati=schoolName.replace(/\s+/g,'')==='غرفتي';
- const defaultStages=[
-  {name:'المرحلة الأساسية',grades:['الأول','الثاني','الثالث','الرابع','الخامس','السادس']},
-  {name:'المرحلة الإعدادية',grades:['الأول','الثاني','الثالث']},
-  {name:'المرحلة الثانوية',grades:['الأول','الثاني','الثالث']}
- ];
+ const schoolName=name.trim();
+ const requestedType=typeof req.body?.school_type==='string'?req.body.school_type:'annex';
+ const hasCustomStages=Array.isArray(req.body?.stages)&&req.body.stages.length>0;
+ const schoolType=hasCustomStages?'custom':requestedType;
+ if(!['annex','kindergarten','custom'].includes(schoolType))return res.status(400).json({error:'invalid_school_type'});
  let stages;
- try{stages=cleanAcademicStages(isGhorfati?defaultStages:req.body?.stages);}
- catch(e){return res.status(400).json({error:e.message});}
+ try{
+  stages=cleanAcademicStages(hasCustomStages?req.body.stages:[
+   {name:schoolType==='kindergarten'?'روضة أطفال':'ملحق دراسي',grades:['الوحدة الدراسية']}
+  ]);
+ }catch(e){return res.status(400).json({error:e.message});}
  const client=await pool.connect();
  try{
   await client.query('BEGIN');
-  const r=await client.query('INSERT INTO schools(name) VALUES($1) RETURNING *',[schoolName]);
+  const r=await client.query('INSERT INTO schools(name,school_type) VALUES($1,$2) RETURNING *',[schoolName,schoolType]);
   await client.query("INSERT INTO school_academic_year_settings(school_id,academic_year) VALUES($1,'2026-2027')",[r.rows[0].id]);
   await persistAcademicStages(client,r.rows[0].id,stages);
   let school_admin=null;
