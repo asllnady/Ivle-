@@ -138,6 +138,45 @@ app.post('/api/auth/change-password',auth,async(req,res)=>{const {password}=req.
 app.get('/api/me',auth,async(req,res)=>{const r=await q('SELECT id,full_name,login_id,role,school_id,grade,section,must_change_password FROM users WHERE id=$1',[req.user.sub]);res.json(r.rows[0]||{})});
 app.get('/api/schools',auth,allow('super_admin'),async(_req,res)=>{const r=await q(`SELECT s.id,s.name,s.school_type,s.status,s.created_at,COUNT(DISTINCT u.id) FILTER(WHERE u.role='school_admin') AS admins,COUNT(DISTINCT u.id) FILTER(WHERE u.role='teacher') AS teachers,COUNT(DISTINCT u.id) FILTER(WHERE u.role='student') AS students FROM schools s LEFT JOIN users u ON u.school_id=s.id GROUP BY s.id ORDER BY s.created_at DESC`);res.json(r.rows)});
 app.patch('/api/schools/:id/status',auth,allow('super_admin'),async(req,res)=>{const {status}=req.body||{};if(!['active','suspended'].includes(status))return res.status(400).json({error:'invalid_school_status'});const r=await q('UPDATE schools SET status=$1 WHERE id=$2 RETURNING id,name,status',[status,req.params.id]);if(!r.rowCount)return res.status(404).json({error:'school_not_found'});res.json(r.rows[0])});
+app.post('/api/schools/:id/retirement-preview',auth,allow('super_admin'),async(req,res)=>{
+ const preview=await q(`SELECT s.id AS school_id,s.name,s.status,
+  jsonb_build_object(
+   'accounts',(SELECT COUNT(*)::int FROM users u WHERE u.school_id=s.id),
+   'active_accounts',(SELECT COUNT(*)::int FROM users u WHERE u.school_id=s.id AND u.is_active=true),
+   'enrollments',(SELECT COUNT(*)::int FROM enrollments e WHERE e.school_id=s.id),
+   'academic_stages',(SELECT COUNT(*)::int FROM school_academic_stages st WHERE st.school_id=s.id),
+   'grade_levels',(SELECT COUNT(*)::int FROM school_grade_levels g WHERE g.school_id=s.id),
+   'teacher_assignments',(SELECT COUNT(*)::int FROM teacher_assignments ta WHERE ta.school_id=s.id),
+   'assignment_mappings',(SELECT COUNT(*)::int FROM teacher_assignment_grades ag JOIN teacher_assignments ta ON ta.id=ag.assignment_id WHERE ta.school_id=s.id),
+   'teacher_book_assignments',(SELECT COUNT(*)::int FROM teacher_book_assignments tba WHERE tba.school_id=s.id),
+   'books',(SELECT COUNT(*)::int FROM books b WHERE b.school_id=s.id),
+   'units',(SELECT COUNT(*)::int FROM units un JOIN books b ON b.id=un.book_id WHERE b.school_id=s.id),
+   'lesson_chunks',(SELECT COUNT(*)::int FROM lessons_chunks lc JOIN books b ON b.id=lc.book_id WHERE b.school_id=s.id),
+   'lesson_sessions',(SELECT COUNT(*)::int FROM teacher_lesson_sessions ls WHERE ls.school_id=s.id),
+   'lesson_notes',(SELECT COUNT(*)::int FROM teacher_lesson_notes n JOIN teacher_lesson_sessions ls ON ls.id=n.session_id WHERE ls.school_id=s.id),
+   'whiteboard_pages',(SELECT COUNT(*)::int FROM whiteboard_pages wp JOIN teacher_lesson_sessions ls ON ls.id=wp.session_id WHERE ls.school_id=s.id),
+   'lesson_schedule',(SELECT COUNT(*)::int FROM lesson_schedule sc WHERE sc.school_id=s.id),
+   'lesson_homework',(SELECT COUNT(*)::int FROM lesson_homework h WHERE h.school_id=s.id),
+   'homework_questions',(SELECT COUNT(*)::int FROM homework_questions hq JOIN lesson_homework h ON h.id=hq.homework_id WHERE h.school_id=s.id),
+   'homework_submissions',(SELECT COUNT(*)::int FROM homework_submissions hs WHERE hs.school_id=s.id),
+   'homework_answers',(SELECT COUNT(*)::int FROM homework_answers ha JOIN homework_submissions hs ON hs.id=ha.submission_id WHERE hs.school_id=s.id),
+   'student_questions',(SELECT COUNT(*)::int FROM student_questions sq WHERE sq.school_id=s.id),
+   'lesson_conversations',(SELECT COUNT(*)::int FROM lesson_conversations c WHERE c.school_id=s.id),
+   'lesson_messages',(SELECT COUNT(*)::int FROM lesson_messages m JOIN lesson_conversations c ON c.id=m.conversation_id WHERE c.school_id=s.id),
+   'assessments',(SELECT COUNT(*)::int FROM assessments a WHERE a.school_id=s.id),
+   'assessment_questions',(SELECT COUNT(*)::int FROM assessment_questions aq JOIN assessments a ON a.id=aq.assessment_id WHERE a.school_id=s.id),
+   'assessment_attempts',(SELECT COUNT(*)::int FROM assessment_attempts aa WHERE aa.school_id=s.id),
+   'assessment_answers',(SELECT COUNT(*)::int FROM assessment_answers ans JOIN assessment_attempts aa ON aa.id=ans.attempt_id WHERE aa.school_id=s.id),
+   'assessment_results',(SELECT COUNT(*)::int FROM assessment_results ar WHERE ar.school_id=s.id),
+   'assessment_email_releases',(SELECT COUNT(*)::int FROM assessment_email_releases er WHERE er.school_id=s.id),
+   'assessment_email_delivery_logs',(SELECT COUNT(*)::int FROM assessment_email_delivery_logs dl WHERE dl.school_id=s.id)
+  ) AS counts
+  FROM schools s WHERE s.id=$1`,[req.params.id]);
+ if(!preview.rowCount)return res.status(404).json({error:'school_not_found'});
+ const row=preview.rows[0];
+ const fingerprint=crypto.createHash('sha256').update(JSON.stringify({school_id:row.school_id,name:row.name,status:row.status,counts:row.counts})).digest('hex');
+ res.json({school_id:row.school_id,name:row.name,status:row.status,counts:row.counts,fingerprint,preview_only:true,notice:'هذه معاينة جرد فقط؛ لم يتم حذف أو تعديل أي سجل.'});
+});
 async function buildSchoolConversionPreview(client,schoolId,targetType){
  if(!['annex','kindergarten'].includes(targetType))return {error:'invalid_school_type'};
  const desiredStageName=targetType==='kindergarten'?'روضة أطفال':'ملحق دراسي';
