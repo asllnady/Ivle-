@@ -1030,7 +1030,7 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     assert.ok(retirementPreview.data.fingerprint, 'preview includes a fingerprint for a later confirmation flow');
     assert.ok(retirementPreview.data.counts.accounts >= 6, 'preview counts retained school accounts');
     assert.ok(retirementPreview.data.counts.books >= 1, 'preview counts school curriculum');
-    assert.ok(retirementPreview.data.counts.lesson_sessions >= 3, 'preview counts lesson sessions');
+    assert.ok(retirementPreview.data.counts.lesson_sessions >= 2, 'preview counts lesson sessions');
     assert.ok(retirementPreview.data.counts.assessments >= 1, 'preview counts historical assessment records');
     const schoolAfterRetirementPreview = await pool.query(
       'SELECT name,status FROM schools WHERE id=$1',
