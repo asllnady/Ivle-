@@ -138,8 +138,8 @@ app.post('/api/auth/change-password',auth,async(req,res)=>{const {password}=req.
 app.get('/api/me',auth,async(req,res)=>{const r=await q('SELECT id,full_name,login_id,role,school_id,grade,section,must_change_password FROM users WHERE id=$1',[req.user.sub]);res.json(r.rows[0]||{})});
 app.get('/api/schools',auth,allow('super_admin'),async(_req,res)=>{const r=await q(`SELECT s.id,s.name,s.school_type,s.status,s.created_at,COUNT(DISTINCT u.id) FILTER(WHERE u.role='school_admin') AS admins,COUNT(DISTINCT u.id) FILTER(WHERE u.role='teacher') AS teachers,COUNT(DISTINCT u.id) FILTER(WHERE u.role='student') AS students FROM schools s LEFT JOIN users u ON u.school_id=s.id GROUP BY s.id ORDER BY s.created_at DESC`);res.json(r.rows)});
 app.patch('/api/schools/:id/status',auth,allow('super_admin'),async(req,res)=>{const {status}=req.body||{};if(!['active','suspended'].includes(status))return res.status(400).json({error:'invalid_school_status'});const r=await q('UPDATE schools SET status=$1 WHERE id=$2 RETURNING id,name,status',[status,req.params.id]);if(!r.rowCount)return res.status(404).json({error:'school_not_found'});res.json(r.rows[0])});
-app.post('/api/schools/:id/retirement-preview',auth,allow('super_admin'),async(req,res)=>{
- const preview=await q(`SELECT s.id AS school_id,s.name,s.status,
+async function getSchoolRetirementInventory(client,schoolId){
+ const result=await client.query(`SELECT s.id AS school_id,s.name,s.status,
   jsonb_build_object(
    'accounts',(SELECT COUNT(*)::int FROM users u WHERE u.school_id=s.id),
    'active_accounts',(SELECT COUNT(*)::int FROM users u WHERE u.school_id=s.id AND u.is_active=true),
@@ -169,13 +169,70 @@ app.post('/api/schools/:id/retirement-preview',auth,allow('super_admin'),async(r
    'assessment_answers',(SELECT COUNT(*)::int FROM assessment_answers ans JOIN assessment_attempts aa ON aa.id=ans.attempt_id WHERE aa.school_id=s.id),
    'assessment_results',(SELECT COUNT(*)::int FROM assessment_results ar WHERE ar.school_id=s.id),
    'assessment_email_releases',(SELECT COUNT(*)::int FROM assessment_email_releases er WHERE er.school_id=s.id),
-   'assessment_email_delivery_logs',(SELECT COUNT(*)::int FROM assessment_email_delivery_logs dl WHERE dl.school_id=s.id)
+   'assessment_email_delivery_logs',(SELECT COUNT(*)::int FROM assessment_email_delivery_logs dl WHERE dl.school_id=s.id),
+   'removable_homework',(SELECT COUNT(*)::int FROM lesson_homework h WHERE h.school_id=s.id AND NOT EXISTS(SELECT 1 FROM homework_submissions hs WHERE hs.homework_id=h.id)),
+   'removable_lessons',(SELECT COUNT(*)::int FROM teacher_lesson_sessions ls WHERE ls.school_id=s.id AND NOT EXISTS(SELECT 1 FROM lesson_conversations c WHERE c.lesson_id=ls.id) AND NOT EXISTS(SELECT 1 FROM lesson_homework h JOIN homework_submissions hs ON hs.homework_id=h.id WHERE h.lesson_id=ls.id)),
+   'removable_assignments',(SELECT COUNT(*)::int FROM teacher_assignments ta WHERE ta.school_id=s.id AND NOT EXISTS(SELECT 1 FROM assessments a WHERE a.assignment_id=ta.id) AND NOT EXISTS(SELECT 1 FROM teacher_lesson_sessions ls WHERE ls.assignment_id=ta.id AND (EXISTS(SELECT 1 FROM lesson_conversations c WHERE c.lesson_id=ls.id) OR EXISTS(SELECT 1 FROM lesson_homework h JOIN homework_submissions hs ON hs.homework_id=h.id WHERE h.lesson_id=ls.id)))),
+   'removable_books',(SELECT COUNT(*)::int FROM books b WHERE b.school_id=s.id AND NOT EXISTS(SELECT 1 FROM assessments a WHERE a.book_id=b.id) AND NOT EXISTS(SELECT 1 FROM teacher_lesson_sessions ls WHERE ls.book_id=b.id AND (EXISTS(SELECT 1 FROM lesson_conversations c WHERE c.lesson_id=ls.id) OR EXISTS(SELECT 1 FROM lesson_homework h JOIN homework_submissions hs ON hs.homework_id=h.id WHERE h.lesson_id=ls.id)))),
+   'removable_schedules',(SELECT COUNT(*)::int FROM lesson_schedule sc WHERE sc.school_id=s.id),
+   'removable_curriculum_settings',(SELECT COUNT(*)::int FROM school_curriculum_settings cs WHERE cs.school_id=s.id),
+   'removable_teacher_book_assignments',(SELECT COUNT(*)::int FROM teacher_book_assignments tba WHERE tba.school_id=s.id)
   ) AS counts
-  FROM schools s WHERE s.id=$1`,[req.params.id]);
- if(!preview.rowCount)return res.status(404).json({error:'school_not_found'});
- const row=preview.rows[0];
+  FROM schools s WHERE s.id=$1`,[schoolId]);
+ if(!result.rowCount)return null;
+ const row=result.rows[0];
  const fingerprint=createHash('sha256').update(JSON.stringify({school_id:row.school_id,name:row.name,status:row.status,counts:row.counts})).digest('hex');
- res.json({school_id:row.school_id,name:row.name,status:row.status,counts:row.counts,fingerprint,preview_only:true,notice:'هذه معاينة جرد فقط؛ لم يتم حذف أو تعديل أي سجل.'});
+ return {...row,fingerprint};
+}
+app.post('/api/schools/:id/retirement-preview',auth,allow('super_admin'),async(req,res)=>{
+ const row=await getSchoolRetirementInventory(pool,req.params.id);
+ if(!row)return res.status(404).json({error:'school_not_found'});
+ res.json({school_id:row.school_id,name:row.name,status:row.status,counts:row.counts,fingerprint:row.fingerprint,preview_only:true,notice:'هذه معاينة جرد فقط؛ لم يتم حذف أو تعديل أي سجل.'});
+});
+app.post('/api/schools/:id/retirement-execute',auth,allow('super_admin'),async(req,res)=>{
+ const expectedFingerprint=String(req.body?.fingerprint||'');
+ const confirmedName=String(req.body?.confirm_school_name||'');
+ if(!expectedFingerprint||!confirmedName)return res.status(400).json({error:'fingerprint_and_school_name_confirmation_required'});
+ const client=await pool.connect();
+ try{
+  await client.query('BEGIN');
+  const locked=await client.query('SELECT id,name,status FROM schools WHERE id=$1 FOR UPDATE',[req.params.id]);
+  if(!locked.rowCount){await client.query('ROLLBACK');return res.status(404).json({error:'school_not_found'});}
+  const school=locked.rows[0];
+  if(confirmedName!==school.name){await client.query('ROLLBACK');return res.status(400).json({error:'school_name_confirmation_mismatch'});}
+  const inventory=await getSchoolRetirementInventory(client,school.id);
+  if(inventory.fingerprint!==expectedFingerprint){await client.query('ROLLBACK');return res.status(409).json({error:'school_data_changed_since_preview',preview_fingerprint:inventory.fingerprint});}
+  const removed={};
+  const run=async(key,sql)=>{const result=await client.query(sql,[school.id]);removed[key]=result.rowCount;};
+  await run('lesson_schedules','DELETE FROM lesson_schedule WHERE school_id=$1');
+  await run('curriculum_settings','DELETE FROM school_curriculum_settings WHERE school_id=$1');
+  await run('teacher_book_assignments','DELETE FROM teacher_book_assignments WHERE school_id=$1');
+  await run('homework_without_submissions',`DELETE FROM lesson_homework h WHERE h.school_id=$1 AND NOT EXISTS(SELECT 1 FROM homework_submissions hs WHERE hs.homework_id=h.id)`);
+  await run('lessons_without_history',`DELETE FROM teacher_lesson_sessions ls WHERE ls.school_id=$1 AND NOT EXISTS(SELECT 1 FROM lesson_conversations c WHERE c.lesson_id=ls.id) AND NOT EXISTS(SELECT 1 FROM lesson_homework h WHERE h.lesson_id=ls.id)`);
+  await run('assignments_without_history',`DELETE FROM teacher_assignments ta WHERE ta.school_id=$1 AND NOT EXISTS(SELECT 1 FROM assessments a WHERE a.assignment_id=ta.id) AND NOT EXISTS(SELECT 1 FROM teacher_lesson_sessions ls WHERE ls.assignment_id=ta.id)`);
+  await run('books_without_history',`DELETE FROM books b WHERE b.school_id=$1 AND NOT EXISTS(SELECT 1 FROM assessments a WHERE a.book_id=b.id) AND NOT EXISTS(SELECT 1 FROM teacher_lesson_sessions ls WHERE ls.book_id=b.id)`);
+  const deactivated=await client.query('UPDATE users SET is_active=false WHERE school_id=$1 AND is_active=true',[school.id]);
+  removed.accounts_deactivated=deactivated.rowCount;
+  const suspended=await client.query("UPDATE schools SET status='suspended' WHERE id=$1 AND status<>'suspended' RETURNING id",[school.id]);
+  removed.schools_suspended=suspended.rowCount;
+  const retained=await client.query(`SELECT
+   (SELECT COUNT(*)::int FROM users WHERE school_id=$1) AS accounts_retained,
+   (SELECT COUNT(*)::int FROM enrollments WHERE school_id=$1) AS enrollments_retained,
+   (SELECT COUNT(*)::int FROM student_questions WHERE school_id=$1) AS student_questions_retained,
+   (SELECT COUNT(*)::int FROM lesson_conversations WHERE school_id=$1) AS conversations_retained,
+   (SELECT COUNT(*)::int FROM lesson_homework h WHERE h.school_id=$1) AS homework_retained,
+   (SELECT COUNT(*)::int FROM homework_submissions WHERE school_id=$1) AS homework_submissions_retained,
+   (SELECT COUNT(*)::int FROM assessments WHERE school_id=$1) AS assessments_retained,
+   (SELECT COUNT(*)::int FROM assessment_attempts WHERE school_id=$1) AS attempts_retained,
+   (SELECT COUNT(*)::int FROM assessment_results WHERE school_id=$1) AS results_retained,
+   (SELECT COUNT(*)::int FROM assessment_audience WHERE school_id=$1) AS assessment_audience_retained`,[school.id]);
+  await client.query('COMMIT');
+  res.json({school_id:school.id,name:school.name,status:'suspended',removed,retained:retained.rows[0],school_and_accounts_preserved:true,production_action_requires_separate_explicit_confirmation:true});
+ }catch(error){
+  await client.query('ROLLBACK').catch(()=>{});
+  console.error('school_retirement_failed',error);
+  res.status(409).json({error:'school_retirement_failed_no_changes_committed',detail:error.code==='23503'?'protected_history_reference_exists':'transaction_rolled_back'});
+ }finally{client.release();}
 });
 async function buildSchoolConversionPreview(client,schoolId,targetType){
  if(!['annex','kindergarten'].includes(targetType))return {error:'invalid_school_type'};
