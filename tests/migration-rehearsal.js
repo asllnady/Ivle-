@@ -97,6 +97,10 @@ try {
  );
  if (frozenAfterEnrollmentChange.rows[0]?.grade_snapshot!=='Grade 1')
   throw new Error('Audience snapshot changed after the current enrollment was edited.');
+ await client.query(
+  "UPDATE enrollments SET grade='Grade 1',stage_name=NULL WHERE school_id=$1 AND student_id=$2 AND academic_year='2026-2027'",
+  [id.school,id.student]
+ );
  const repeatedAudienceMigration = await applyAssessmentAudienceMigration(client);
  if (repeatedAudienceMigration) throw new Error('Standalone audience migration did not honor its app_migrations marker.');
  const audienceCountAfterRepeat = (await client.query(
