@@ -718,6 +718,32 @@ WHERE a.grade_level_id IS NULL AND ag.assignment_id=a.assignment_id AND ag.book_
  JOIN users u ON u.id=en.student_id AND u.school_id=en.school_id AND u.role='student'
  WHERE a.status IN ('published','closed','archived')
  ON CONFLICT(assessment_id,student_id) DO NOTHING;
+ -- Preserve students already represented by historical attempts/results even if
+ -- their enrollment row was later changed or is no longer present.
+ INSERT INTO assessment_audience(
+  assessment_id,school_id,academic_year,student_id,grade_snapshot,
+  grade_level_id_snapshot,section_snapshot,stage_name_snapshot,enrollment_status_snapshot
+ )
+ SELECT a.id,a.school_id,a.academic_year,z.student_id,a.grade,a.grade_level_id,a.section,
+  COALESCE(en.stage_name,''),COALESCE(en.status,'completed')
+ FROM assessments a
+ JOIN assessment_results z ON z.assessment_id=a.id AND z.school_id=a.school_id AND z.academic_year=a.academic_year
+ LEFT JOIN enrollments en ON en.school_id=a.school_id AND en.student_id=z.student_id AND en.academic_year=a.academic_year
+ JOIN users u ON u.id=z.student_id AND u.school_id=a.school_id AND u.role='student'
+ WHERE a.status IN ('published','closed','archived')
+ ON CONFLICT(assessment_id,student_id) DO NOTHING;
+ INSERT INTO assessment_audience(
+  assessment_id,school_id,academic_year,student_id,grade_snapshot,
+  grade_level_id_snapshot,section_snapshot,stage_name_snapshot,enrollment_status_snapshot
+ )
+ SELECT a.id,a.school_id,a.academic_year,t.student_id,a.grade,a.grade_level_id,a.section,
+  COALESCE(en.stage_name,''),COALESCE(en.status,'completed')
+ FROM assessments a
+ JOIN assessment_attempts t ON t.assessment_id=a.id AND t.school_id=a.school_id AND t.academic_year=a.academic_year
+ LEFT JOIN enrollments en ON en.school_id=a.school_id AND en.student_id=t.student_id AND en.academic_year=a.academic_year
+ JOIN users u ON u.id=t.student_id AND u.school_id=a.school_id AND u.role='student'
+ WHERE a.status IN ('published','closed','archived')
+ ON CONFLICT(assessment_id,student_id) DO NOTHING;
  UPDATE assessments SET audience_locked_at=COALESCE(audience_locked_at,created_at)
  WHERE status IN ('published','closed','archived');
  CREATE OR REPLACE FUNCTION snapshot_assessment_audience()
