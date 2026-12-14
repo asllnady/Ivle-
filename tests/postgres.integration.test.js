@@ -562,6 +562,15 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     assert.equal(historicalAssessmentReport.status, 200, 'historical assessment report remains accessible to its school');
     assert.equal(historicalAssessmentReport.data.students.find(x => x.student_id === studentA.id).score, '82.00',
       'historical score remains linked to the completed enrollment year after student promotion');
+    assert.equal((await request('/api/student/assessments/' + historicalReportAssessment, studentA)).status, 200,
+      'student can reopen a historical closed assessment after the school year advances');
+    assert.equal((await request('/api/student/assessments', studentA)).data.some(x => x.id === historicalReportAssessment), true,
+      'student assessment list includes historical assessments in the frozen audience');
+    const historicalTeacherResults = await request('/api/teacher/assessments/' + historicalReportAssessment + '/results', teacherA);
+    assert.equal(historicalTeacherResults.status, 200,
+      'teacher can review a historical assessment after the school year advances');
+    assert.ok(historicalTeacherResults.data.students.some(x => x.student_id === studentA.id),
+      'historical teacher result roster uses the frozen audience');
 
     // Result-email release is per-assessment, admin-only, and never exposes or stores
     // the recipient address. Use a closed historical final result so this test
