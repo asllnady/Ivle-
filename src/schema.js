@@ -1,6 +1,9 @@
 export const schema = `
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
-CREATE TABLE IF NOT EXISTS schools (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), name text NOT NULL, status text NOT NULL DEFAULT 'active' CHECK(status IN ('active','suspended')), created_at timestamptz NOT NULL DEFAULT now());
+CREATE TABLE IF NOT EXISTS schools (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), name text NOT NULL, school_type text NOT NULL DEFAULT 'annex' CHECK(school_type IN ('annex','kindergarten','custom')), status text NOT NULL DEFAULT 'active' CHECK(status IN ('active','suspended')), created_at timestamptz NOT NULL DEFAULT now());
+ALTER TABLE schools ADD COLUMN IF NOT EXISTS school_type text NOT NULL DEFAULT 'annex';
+ALTER TABLE schools DROP CONSTRAINT IF EXISTS schools_school_type_check;
+ALTER TABLE schools ADD CONSTRAINT schools_school_type_check CHECK(school_type IN ('annex','kindergarten','custom'));
 
 -- Schools are suspended rather than hard-deleted so all tenant records remain auditable.
 CREATE OR REPLACE FUNCTION prevent_school_hard_delete()
