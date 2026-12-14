@@ -139,12 +139,19 @@ app.get('/api/me',auth,async(req,res)=>{const r=await q('SELECT id,full_name,log
 app.get('/api/schools',auth,allow('super_admin'),async(_req,res)=>{const r=await q(`SELECT s.id,s.name,s.school_type,s.status,s.created_at,COUNT(DISTINCT u.id) FILTER(WHERE u.role='school_admin') AS admins,COUNT(DISTINCT u.id) FILTER(WHERE u.role='teacher') AS teachers,COUNT(DISTINCT u.id) FILTER(WHERE u.role='student') AS students FROM schools s LEFT JOIN users u ON u.school_id=s.id GROUP BY s.id ORDER BY s.created_at DESC`);res.json(r.rows)});
 app.patch('/api/schools/:id/status',auth,allow('super_admin'),async(req,res)=>{const {status}=req.body||{};if(!['active','suspended'].includes(status))return res.status(400).json({error:'invalid_school_status'});const r=await q('UPDATE schools SET status=$1 WHERE id=$2 RETURNING id,name,status',[status,req.params.id]);if(!r.rowCount)return res.status(404).json({error:'school_not_found'});res.json(r.rows[0])});
 async function buildSchoolConversionPreview(client,schoolId,targetType){
- const school=await client.query(`SELECT s.id,s.school_type,ay.academic_year FROM schools s LEFT JOIN school_academic_year_settings ay ON ay.school_id=s.id WHERE s.id=$1`,[schoolId]);
- if(!school.rowCount)return {error:'school_not_found'};
  if(!['annex','kindergarten'].includes(targetType))return {error:'invalid_school_type'};
+ const desiredStageName=targetType==='kindergarten'?'روضة أطفال':'ملحق دراسي';
+ const school=await client.query(`SELECT s.id,s.school_type,ay.academic_year,
+  (SELECT COUNT(*)::int FROM school_academic_stages st WHERE st.school_id=s.id AND st.is_active=true) AS active_stage_count,
+  (SELECT COUNT(*)::int FROM school_grade_levels g JOIN school_academic_stages st ON st.id=g.stage_id AND st.school_id=g.school_id WHERE g.school_id=s.id AND g.is_active=true AND st.is_active=true) AS active_grade_count,
+  (SELECT COUNT(*)::int FROM school_academic_stages st WHERE st.school_id=s.id AND st.name=$2 AND st.is_active=true) AS target_stage_count,
+  (SELECT COUNT(*)::int FROM school_grade_levels g JOIN school_academic_stages st ON st.id=g.stage_id AND st.school_id=g.school_id WHERE g.school_id=s.id AND st.name=$2 AND st.is_active=true AND g.name='الوحدة الدراسية' AND g.is_active=true) AS target_grade_count
+  FROM schools s LEFT JOIN school_academic_year_settings ay ON ay.school_id=s.id WHERE s.id=$1`,[schoolId,desiredStageName]);
+ if(!school.rowCount)return {error:'school_not_found'};
  const current=school.rows[0];
  const conflicts=[];
- if(current.school_type===targetType)conflicts.push('school_already_has_target_type');
+ const hasTargetStructure=current.active_stage_count===1&&current.active_grade_count===1&&current.target_stage_count===1&&current.target_grade_count===1;
+ if(current.school_type===targetType&&hasTargetStructure)conflicts.push('school_already_has_target_type');
  if(!current.academic_year)conflicts.push('current_academic_year_not_configured');
  const year=current.academic_year||'';
  const [enrollments,assignments,books,sessions,unmatchedSessions,duplicates,fingerprint]=await Promise.all([
@@ -157,14 +164,17 @@ async function buildSchoolConversionPreview(client,schoolId,targetType){
   client.query(`SELECT md5(concat_ws('|',
    COALESCE((SELECT string_agg(e.id::text||':'||e.grade||':'||COALESCE(e.grade_level_id::text,'')||':'||COALESCE(e.section,''),',' ORDER BY e.id) FROM enrollments e WHERE e.school_id=$1 AND e.academic_year=$2 AND e.status='active'),''),
    COALESCE((SELECT string_agg(ag.id::text||':'||ag.grade||':'||COALESCE(ag.grade_level_id::text,'')||':'||ag.book_id::text||':'||COALESCE(ag.section,'')||':'||b.grade||':'||COALESCE(b.grade_level_id::text,''),',' ORDER BY ag.id) FROM teacher_assignment_grades ag JOIN teacher_assignments ta ON ta.id=ag.assignment_id AND ta.school_id=$1 AND ta.status='active' JOIN books b ON b.id=ag.book_id AND b.school_id=ta.school_id WHERE ag.academic_year=$2 AND ag.status='active'),''),
-   COALESCE((SELECT string_agg(s.id::text||':'||s.assignment_id::text||':'||s.book_id::text||':'||s.grade||':'||COALESCE(s.grade_level_id::text,'')||':'||COALESCE(s.section,'')||':'||s.status,',' ORDER BY s.id) FROM teacher_lesson_sessions s WHERE s.school_id=$1 AND s.academic_year=$2),'')
+   COALESCE((SELECT string_agg(s.id::text||':'||s.assignment_id::text||':'||s.book_id::text||':'||s.grade||':'||COALESCE(s.grade_level_id::text,'')||':'||COALESCE(s.section,'')||':'||s.status,',' ORDER BY s.id) FROM teacher_lesson_sessions s WHERE s.school_id=$1 AND s.academic_year=$2),''),
+   COALESCE((SELECT string_agg(st.id::text||':'||st.name||':'||st.is_active::text,',' ORDER BY st.id) FROM school_academic_stages st WHERE st.school_id=$1),''),
+   COALESCE((SELECT string_agg(g.id::text||':'||g.stage_id::text||':'||g.name||':'||g.is_active::text,',' ORDER BY g.id) FROM school_grade_levels g WHERE g.school_id=$1),''),
+   COALESCE((SELECT string_agg(u.id::text||':'||COALESCE(u.grade,''),',' ORDER BY u.id) FROM users u WHERE u.school_id=$1 AND u.role='student'),'')
   )) AS fingerprint`,[schoolId,year])
  ]);
  if(duplicates.rows[0].count)conflicts.push('duplicate_active_assignment_mappings');
  if(unmatchedSessions.rows[0].count)conflicts.push('unmatched_current_year_lessons');
  return {
   school_id:schoolId,school_type:current.school_type,target_type:targetType,academic_year:year,
-  counts:{active_enrollments:enrollments.rows[0].count,active_assignment_mappings:assignments.rows[0].count,books:books.rows[0].count,current_year_lessons:sessions.rows[0].count,unmatched_current_year_lessons:unmatchedSessions.rows[0].count},
+  counts:{active_stages:current.active_stage_count,active_grades:current.active_grade_count,active_enrollments:enrollments.rows[0].count,active_assignment_mappings:assignments.rows[0].count,books:books.rows[0].count,current_year_lessons:sessions.rows[0].count,unmatched_current_year_lessons:unmatchedSessions.rows[0].count},
   fingerprint:fingerprint.rows[0].fingerprint,
   conflicts
  };
