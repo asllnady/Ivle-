@@ -1252,6 +1252,17 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
       answers: [{ question_id: audienceQuestion, answer_text: '2' }]
     });
     assert.equal(audienceSubmission.status, 201, 'frozen audience member can submit after enrollment conversion');
+    const outsiderAudienceAttempt = (await pool.query(
+      "INSERT INTO assessment_attempts(assessment_id,school_id,academic_year,student_id,attempt_number,status,submitted_at) VALUES($1,$2,'2027-2028',$3,1,'submitted',now()) RETURNING id",
+      [audienceOnlineAssessment, schoolA, studentB.id]
+    )).rows[0].id;
+    const audienceAttemptsList = await request('/api/teacher/assessments/' + audienceOnlineAssessment + '/attempts', teacherA);
+    assert.equal(audienceAttemptsList.status, 200);
+    assert.deepEqual(audienceAttemptsList.data.map(x => x.student_id), [audienceStudent.id],
+      'teacher attempt list excludes students outside the frozen assessment audience');
+    assert.equal((await request('/api/teacher/assessments/attempts/' + outsiderAudienceAttempt + '/grade', teacherA, 'POST', {
+      score: 5, feedback: 'Must not grade a non-audience attempt'
+    })).status, 404, 'teacher cannot grade an attempt from outside the frozen audience');
     const audienceTeacherResults = await request('/api/teacher/assessments/' + audienceOnlineAssessment + '/results', teacherA);
     assert.equal(audienceTeacherResults.status, 200);
     assert.ok(audienceTeacherResults.data.students.some(x => x.student_id === audienceStudent.id),
@@ -1272,6 +1283,20 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
       true, 'annual report groups results by the original audience class');
     assert.equal((await request('/api/student/assessment-results', audienceStudent)).data.some(x => x.academic_year === '2027-2028'),
       true, 'student can still review approved historical results after enrollment conversion');
+    const audienceExcelResponse = await fetch(base + '/api/admin/export/students.xlsx?academic_year=2027-2028&grade=Legacy%20Grade&section=Legacy%20Section', {
+      headers: { authorization: 'Bearer ' + token(schoolAdminA) }
+    });
+    assert.equal(audienceExcelResponse.status, 200, 'school admin can export the frozen historical audience');
+    const audienceExcelBytes = Buffer.from(await audienceExcelResponse.arrayBuffer());
+    const firstSheetNameLength = audienceExcelBytes.readUInt16LE(26);
+    const firstSheetExtraLength = audienceExcelBytes.readUInt16LE(28);
+    const firstSheetDataStart = 30 + firstSheetNameLength + firstSheetExtraLength;
+    const firstSheetDataLength = audienceExcelBytes.readUInt32LE(22);
+    const firstSheetXml = audienceExcelBytes.subarray(firstSheetDataStart, firstSheetDataStart + firstSheetDataLength).toString('utf8');
+    const audienceStudentName = (await pool.query('SELECT full_name FROM users WHERE id=$1', [audienceStudent.id])).rows[0].full_name;
+    assert.ok(firstSheetXml.includes(audienceStudentName), 'Excel student roster includes a student whose current enrollment was converted');
+    assert.ok(firstSheetXml.includes('Legacy Grade'), 'Excel student roster uses the original frozen grade snapshot');
+    assert.ok(!firstSheetXml.includes('الوحدة الدراسية'), 'Excel student roster does not replace the frozen grade with the converted enrollment label');
   } finally {
     if (enrollmentFailureTrigger && enrollmentFailureFunction) {
       await pool.query(`DROP TRIGGER IF EXISTS ${enrollmentFailureTrigger} ON enrollments`).catch(() => {});
