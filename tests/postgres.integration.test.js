@@ -187,7 +187,7 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     assert.equal(converted.status, 200, 'developer confirmation converts the custom school');
     assert.equal(converted.data.school_type, 'annex');
     const convertedStructure = await pool.query(
-      "SELECT s.id AS stage_id,s.name AS stage_name,s.is_active AS stage_active,g.id AS grade_id,g.name AS grade_name,g.is_active AS grade_active FROM school_academic_stages s JOIN school_grade_levels g ON g.stage_id=s.id WHERE s.school_id=$1 ORDER BY s.created_at NULLS LAST,s.name",
+      "SELECT s.id AS stage_id,s.name AS stage_name,s.is_active AS stage_active,g.id AS grade_id,g.name AS grade_name,g.is_active AS grade_active FROM school_academic_stages s JOIN school_grade_levels g ON g.stage_id=s.id WHERE s.school_id=$1 ORDER BY s.name",
       [conversionSchoolId]
     );
     const newUnit = convertedStructure.rows.find(x => x.stage_name === 'ملحق دراسي' && x.grade_name === 'الوحدة الدراسية');
