@@ -5,7 +5,7 @@ import helmet from 'helmet';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import pg from 'pg';
-import { randomInt, randomUUID } from 'node:crypto';
+import { createHash, randomInt, randomUUID } from 'node:crypto';
 const {Pool}=pg;
 const app=express(); app.use(helmet({contentSecurityPolicy:false})); app.use(cors()); app.use(express.json({limit:'8mb'}));
 const pool=new Pool({connectionString:process.env.DATABASE_URL,ssl:process.env.DATABASE_URL?.includes('localhost')?false:{rejectUnauthorized:true}});
@@ -174,7 +174,7 @@ app.post('/api/schools/:id/retirement-preview',auth,allow('super_admin'),async(r
   FROM schools s WHERE s.id=$1`,[req.params.id]);
  if(!preview.rowCount)return res.status(404).json({error:'school_not_found'});
  const row=preview.rows[0];
- const fingerprint=crypto.createHash('sha256').update(JSON.stringify({school_id:row.school_id,name:row.name,status:row.status,counts:row.counts})).digest('hex');
+ const fingerprint=createHash('sha256').update(JSON.stringify({school_id:row.school_id,name:row.name,status:row.status,counts:row.counts})).digest('hex');
  res.json({school_id:row.school_id,name:row.name,status:row.status,counts:row.counts,fingerprint,preview_only:true,notice:'هذه معاينة جرد فقط؛ لم يتم حذف أو تعديل أي سجل.'});
 });
 async function buildSchoolConversionPreview(client,schoolId,targetType){
