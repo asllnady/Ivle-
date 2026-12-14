@@ -177,7 +177,8 @@ app.post('/api/schools/:id/convert',auth,allow('super_admin'),async(req,res)=>{
   if(!locked.rowCount){await client.query('ROLLBACK');return res.status(404).json({error:'school_not_found'});}
   const preview=await buildSchoolConversionPreview(client,req.params.id,targetType);
   if(preview.error){await client.query('ROLLBACK');return res.status(400).json({error:preview.error});}
-  if(JSON.stringify(expected)!==JSON.stringify(preview)){await client.query('ROLLBACK');return res.status(409).json({error:'conversion_preview_stale',preview});}
+  const {can_convert:_ignoredCanConvert,...expectedSnapshot}=expected;
+  if(JSON.stringify(expectedSnapshot)!==JSON.stringify(preview)){await client.query('ROLLBACK');return res.status(409).json({error:'conversion_preview_stale',preview});}
   if(preview.conflicts.length){await client.query('ROLLBACK');return res.status(409).json({error:'conversion_conflicts',conflicts:preview.conflicts,preview});}
   const stageName=targetType==='kindergarten'?'روضة أطفال':'ملحق دراسي';
   await persistAcademicStages(client,req.params.id,[{name:stageName,grades:['الوحدة الدراسية']}]);
