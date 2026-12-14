@@ -56,7 +56,7 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     );
     assert.deepEqual(
       assessmentTables.rows.map(x => x.table_name).sort(),
-      ['assessment_answers','assessment_attempts','assessment_email_delivery_logs','assessment_email_releases','assessment_questions','assessment_results','assessments'].sort(),
+      ['assessment_answers','assessment_attempts','assessment_audience','assessment_email_delivery_logs','assessment_email_releases','assessment_questions','assessment_results','assessments'].sort(),
       'assessment schema creates separate assessment, question, attempt, answer and result records'
     );
     const assessmentScopeConstraints = await pool.query(
@@ -1222,7 +1222,7 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
       'publishing snapshots the exact student class and stage'
     );
     await pool.query(
-      "INSERT INTO assessment_questions(assessment_id,question_text,question_type,options,correct_answer,points,position) VALUES($1,'One plus one?','multiple_choice','[\\"2\\",\\"3\\"]'::jsonb,'2',10,1)",
+      "INSERT INTO assessment_questions(assessment_id,question_text,question_type,options,correct_answer,points,position) VALUES($1,'One plus one?','multiple_choice',jsonb_build_array('2','3'),'2',10,1)",
       [audienceOnlineAssessment]
     );
     await pool.query(
