@@ -139,6 +139,7 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     });
     assert.equal(customCreated.status, 201, 'developer supplies a custom academic structure for every other school');
     createdSchoolIds.push(customCreated.data.school.id);
+    assert.equal(customCreated.data.school.school_type, 'custom');
     assert.deepEqual(customCreated.data.academic_structure.map(s => [s.name, s.grades]), [['Primary', ['Grade 1', 'Grade 2']]]);
     const explicitAnnex = await request('/api/schools', platformAdmin, 'POST', {
       name: 'Explicit Annex ' + randomUUID(), school_type: 'annex',
