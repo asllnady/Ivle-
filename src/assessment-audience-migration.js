@@ -78,6 +78,13 @@ export async function applyAssessmentAudienceMigration(client) {
       "SELECT pg_advisory_xact_lock(hashtext('2026-12-assessment-audience-snapshot'))"
     );
 
+    const migrationTable = await client.query(
+      "SELECT to_regclass('public.app_migrations') IS NOT NULL AS exists"
+    );
+    if (!migrationTable.rows[0]?.exists) {
+      throw new Error('Assessment audience migration requires public.app_migrations; run the established base schema migration first.');
+    }
+
     const applied = await client.query(
       'SELECT 1 FROM app_migrations WHERE name=$1',
       [assessmentAudienceMigrationName]
