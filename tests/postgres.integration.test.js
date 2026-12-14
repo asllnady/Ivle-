@@ -1283,7 +1283,7 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
       true, 'annual report groups results by the original audience class');
     assert.equal((await request('/api/student/assessment-results', audienceStudent)).data.some(x => x.academic_year === '2027-2028'),
       true, 'student can still review approved historical results after enrollment conversion');
-    const audienceExcelResponse = await fetch(base + '/api/admin/export/students.xlsx?academic_year=2027-2028&grade=Legacy%20Grade&section=Legacy%20Section', {
+    const audienceExcelResponse = await fetch(base + '/api/admin/export/students.xlsx?academic_year=2027-2028', {
       headers: { authorization: 'Bearer ' + token(schoolAdminA) }
     });
     assert.equal(audienceExcelResponse.status, 200, 'school admin can export the frozen historical audience');
@@ -1295,8 +1295,10 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     const firstSheetXml = audienceExcelBytes.subarray(firstSheetDataStart, firstSheetDataStart + firstSheetDataLength).toString('utf8');
     const audienceStudentName = (await pool.query('SELECT full_name FROM users WHERE id=$1', [audienceStudent.id])).rows[0].full_name;
     assert.ok(firstSheetXml.includes(audienceStudentName), 'Excel student roster includes a student whose current enrollment was converted');
-    assert.ok(firstSheetXml.includes('Legacy Grade'), 'Excel student roster uses the original frozen grade snapshot');
-    assert.ok(!firstSheetXml.includes('الوحدة الدراسية'), 'Excel student roster does not replace the frozen grade with the converted enrollment label');
+    assert.ok(firstSheetXml.includes('الوحدة الدراسية'), 'Excel student roster shows the current enrollment grade');
+    assert.ok(!firstSheetXml.includes('Legacy Grade'), 'Excel student roster does not duplicate the student under a historical audience grade');
+    assert.equal(firstSheetXml.split(audienceStudentName).length - 1, 1, 'Excel student roster lists the student only once');
+    assert.ok(audienceExcelBytes.toString('utf8').includes('Legacy Grade'), 'historical grade snapshots remain in the assessment report worksheets');
   } finally {
     if (enrollmentFailureTrigger && enrollmentFailureFunction) {
       await pool.query(`DROP TRIGGER IF EXISTS ${enrollmentFailureTrigger} ON enrollments`).catch(() => {});
