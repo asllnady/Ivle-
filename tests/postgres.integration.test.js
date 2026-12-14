@@ -1320,6 +1320,14 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     assert.equal(firstSheetXml.split(audienceStudentName).length - 1, 1, 'Excel student roster lists the student only once');
     assert.ok(audienceExcelBytes.toString('utf8').includes('Legacy Grade'), 'historical grade snapshots remain in the assessment report worksheets');
 
+    const retirementLessonFixture = (await pool.query(
+      "INSERT INTO teacher_lesson_sessions(school_id,teacher_id,assignment_id,grade,section,book_id,title,lesson_title,status,academic_year) VALUES($1,$2,$3,'Grade 6','A',$4,'Retirement fixture','Disposable lesson','draft','2026-2027') RETURNING id",
+      [schoolA, teacherA.id, assignmentA, bookA]
+    )).rows[0].id;
+    await pool.query(
+      "INSERT INTO lesson_homework(school_id,lesson_id,assignment_id,teacher_id,title,status) VALUES($1,$2,$3,$4,'Disposable retirement homework','draft')",
+      [schoolA, retirementLessonFixture, assignmentA, teacherA.id]
+    );
     const retirementPreviewBeforeExecute = await request('/api/schools/' + schoolA + '/retirement-preview', platformAdmin, 'POST', {});
     assert.equal(retirementPreviewBeforeExecute.status, 200);
     assert.ok(retirementPreviewBeforeExecute.data.counts.removable_homework >= 1,
