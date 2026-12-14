@@ -19,6 +19,8 @@ const id = {
  formerResultStudent:'20000000-0000-4000-8000-000000000003',
  formerAttemptStudent:'20000000-0000-4000-8000-000000000004',
  assessment:'80000000-0000-4000-8000-000000000001',
+ publishAssessment:'80000000-0000-4000-8000-000000000002',
+ lateStudent:'20000000-0000-4000-8000-000000000005',
  formerAttempt:'90000000-0000-4000-8000-000000000001',
  book:'30000000-0000-4000-8000-000000000001',
  unit:'40000000-0000-4000-8000-000000000001',
@@ -114,6 +116,45 @@ try {
  )).rows[0].count;
  if (audienceCountAfterRepeat!==3 || attemptCountAfterAudienceMigration!==attemptCountBeforeAudienceMigration || resultCountAfterAudienceMigration!==resultCountBeforeAudienceMigration)
   throw new Error('Repeated audience migration changed audience, attempt or result counts.');
+
+ // Verify the live trigger path separately from migration backfill: a draft has
+ // no audience, first publication snapshots the exact matching current roster,
+ // and later enrollments cannot join the already-locked audience.
+ await client.query(`INSERT INTO users(id,school_id,full_name,login_id,password_hash,role)
+  VALUES($1,$2,'Late enrollee','ci-late-student','test-hash','student')`,[id.lateStudent,id.school]);
+ await client.query(`INSERT INTO assessments(
+  id,school_id,academic_year,teacher_id,assignment_id,book_id,grade,section,
+  assessment_type,title,status
+ ) VALUES($1,$2,'2026-2027',$3,$4,$5,'Grade 1','A','monthly','First publication trigger rehearsal','draft')`,
+ [id.publishAssessment,id.school,id.teacher,id.assignment,id.book]);
+ const draftAudience = await client.query(
+  'SELECT count(*)::int AS count FROM assessment_audience WHERE assessment_id=$1',[id.publishAssessment]
+ );
+ const draftLock = await client.query(
+  'SELECT audience_locked_at FROM assessments WHERE id=$1',[id.publishAssessment]
+ );
+ if (draftAudience.rows[0]?.count!==0 || draftLock.rows[0]?.audience_locked_at!==null)
+  throw new Error('A draft assessment unexpectedly locked or populated its audience.');
+ await client.query("UPDATE assessments SET status='published' WHERE id=$1",[id.publishAssessment]);
+ const firstPublishedAudience = await client.query(
+  'SELECT student_id,grade_snapshot,section_snapshot,enrollment_status_snapshot FROM assessment_audience WHERE assessment_id=$1',
+  [id.publishAssessment]
+ );
+ const publishedLock = await client.query(
+  'SELECT audience_locked_at FROM assessments WHERE id=$1',[id.publishAssessment]
+ );
+ if (firstPublishedAudience.rowCount!==1 || firstPublishedAudience.rows[0]?.student_id!==id.student ||
+     firstPublishedAudience.rows[0]?.grade_snapshot!=='Grade 1' || firstPublishedAudience.rows[0]?.section_snapshot!=='A' ||
+     firstPublishedAudience.rows[0]?.enrollment_status_snapshot!=='active' || !publishedLock.rows[0]?.audience_locked_at)
+  throw new Error('First publication did not snapshot the exact matching roster and lock timestamp: '+JSON.stringify({audience:firstPublishedAudience.rows,lockedAt:publishedLock.rows[0]?.audience_locked_at}));
+ await client.query(`INSERT INTO enrollments(school_id,student_id,grade,section,academic_year,status)
+  VALUES($1,$2,'Grade 1','A','2026-2027','active')`,[id.school,id.lateStudent]);
+ await client.query("UPDATE assessments SET title='Published title edit' WHERE id=$1",[id.publishAssessment]);
+ const audienceAfterLateEnrollment = await client.query(
+  'SELECT student_id FROM assessment_audience WHERE assessment_id=$1 ORDER BY student_id',[id.publishAssessment]
+ );
+ if (audienceAfterLateEnrollment.rowCount!==1 || audienceAfterLateEnrollment.rows[0]?.student_id!==id.student)
+  throw new Error('A student enrolled after first publication was incorrectly added to the locked audience.');
  const audited=await client.query(audit);
  const sets=Array.isArray(audited)?audited.filter(x=>x.command==='SELECT'):[audited];
  if (sets.slice(1).some(x=>x.rowCount>0)) throw new Error('Seeded legacy data has pre-migration audit findings: '+JSON.stringify(sets.slice(1).map(x=>x.rows)));
