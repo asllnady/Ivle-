@@ -1328,6 +1328,22 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
       "INSERT INTO lesson_homework(school_id,lesson_id,assignment_id,teacher_id,title,status) VALUES($1,$2,$3,$4,'Disposable retirement homework','draft')",
       [schoolA, retirementLessonFixture, assignmentA, teacherA.id]
     );
+    // A school-scoped retirement lock must not block another school's writes.
+    const schoolScopedLockProbe = await pool.connect();
+    try {
+      await schoolScopedLockProbe.query('BEGIN');
+      await schoolScopedLockProbe.query('SELECT id FROM schools WHERE id=$1 FOR UPDATE', [schoolA]);
+      await schoolScopedLockProbe.query(
+        "INSERT INTO enrollments(school_id,student_id,grade,section,academic_year,status) VALUES($1,$2,'Lock Probe','B','2098-2099','completed')",
+        [schoolB, studentB.id]
+      );
+      await schoolScopedLockProbe.query('ROLLBACK');
+    } catch (error) {
+      await schoolScopedLockProbe.query('ROLLBACK').catch(() => {});
+      throw error;
+    } finally {
+      schoolScopedLockProbe.release();
+    }
     const retirementPreviewBeforeExecute = await request('/api/schools/' + schoolA + '/retirement-preview', platformAdmin, 'POST', {});
     assert.equal(retirementPreviewBeforeExecute.status, 200);
     assert.ok(retirementPreviewBeforeExecute.data.counts.removable_homework >= 1,
