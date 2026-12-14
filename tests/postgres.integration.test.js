@@ -118,16 +118,21 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     const promotionRoster = await request('/api/admin/students/promotion-roster?academic_year=2026-2027', schoolAdminA);
     assert.equal(promotionRoster.status, 200, 'school admin can view the current-year promotion roster');
     assert.ok(promotionRoster.data.some(x => x.id === newStudent.data.id));
-    const ghorfatiCreated = await request('/api/schools', platformAdmin, 'POST', {
-      name: 'غرفتي', admin_full_name: 'Ghrofati Admin', admin_login_id: 'ghorfati-' + randomUUID()
+    const defaultAnnex = await request('/api/schools', platformAdmin, 'POST', {
+      name: 'Default Annex ' + randomUUID(), admin_full_name: 'Annex Admin', admin_login_id: 'annex-' + randomUUID()
     });
-    assert.equal(ghorfatiCreated.status, 201, 'the special Ghrofati school receives its default academic structure at creation');
-    createdSchoolIds.push(ghorfatiCreated.data.school.id);
-    assert.deepEqual(ghorfatiCreated.data.academic_structure.map(s => [s.name, s.grades]), [
-      ['المرحلة الأساسية', ['الأول', 'الثاني', 'الثالث', 'الرابع', 'الخامس', 'السادس']],
-      ['المرحلة الإعدادية', ['الأول', 'الثاني', 'الثالث']],
-      ['المرحلة الثانوية', ['الأول', 'الثاني', 'الثالث']]
-    ]);
+    assert.equal(defaultAnnex.status, 201, 'schools without a developer-defined structure default to one annex unit');
+    createdSchoolIds.push(defaultAnnex.data.school.id);
+    assert.equal(defaultAnnex.data.school.school_type, 'annex');
+    assert.deepEqual(defaultAnnex.data.academic_structure.map(s => [s.name, s.grades]), [['ملحق دراسي', ['الوحدة الدراسية']]]);
+    const kindergarten = await request('/api/schools', platformAdmin, 'POST', {
+      name: 'Kindergarten ' + randomUUID(), school_type: 'kindergarten',
+      admin_full_name: 'Kindergarten Admin', admin_login_id: 'kindergarten-' + randomUUID()
+    });
+    assert.equal(kindergarten.status, 201, 'developer can choose a one-unit kindergarten structure');
+    createdSchoolIds.push(kindergarten.data.school.id);
+    assert.equal(kindergarten.data.school.school_type, 'kindergarten');
+    assert.deepEqual(kindergarten.data.academic_structure.map(s => [s.name, s.grades]), [['روضة أطفال', ['الوحدة الدراسية']]]);
     const customCreated = await request('/api/schools', platformAdmin, 'POST', {
       name: 'Custom School ' + randomUUID(), admin_full_name: 'Custom Admin', admin_login_id: 'custom-' + randomUUID(),
       stages: [{ name: 'Primary', grades: ['Grade 1', 'Grade 2'] }]
@@ -135,10 +140,12 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     assert.equal(customCreated.status, 201, 'developer supplies a custom academic structure for every other school');
     createdSchoolIds.push(customCreated.data.school.id);
     assert.deepEqual(customCreated.data.academic_structure.map(s => [s.name, s.grades]), [['Primary', ['Grade 1', 'Grade 2']]]);
-    const missingCustomStructure = await request('/api/schools', platformAdmin, 'POST', {
-      name: 'Missing Structure ' + randomUUID(), admin_full_name: 'Missing Admin', admin_login_id: 'missing-' + randomUUID()
+    const explicitAnnex = await request('/api/schools', platformAdmin, 'POST', {
+      name: 'Explicit Annex ' + randomUUID(), school_type: 'annex',
+      admin_full_name: 'Explicit Annex Admin', admin_login_id: 'explicit-annex-' + randomUUID()
     });
-    assert.equal(missingCustomStructure.status, 400, 'other schools cannot be created without developer-defined stages');
+    assert.equal(explicitAnnex.status, 201, 'developer may explicitly select the annex default');
+    createdSchoolIds.push(explicitAnnex.data.school.id);
     const deniedStructureEdit = await request('/api/admin/academic-structure', schoolAdminA, 'PUT', {
       school_id: schoolA,
       stages: [{ name: 'Unauthorized', grades: ['Grade 1'] }]
