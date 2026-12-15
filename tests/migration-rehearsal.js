@@ -1,18 +1,4 @@
 import pg from 'pg';
-
- await client.query(`INSERT INTO assessments(
-  id,school_id,academic_year,teacher_id,assignment_id,book_id,grade,section,
-  assessment_type,title,status
- ) VALUES($1,$2,'2026-2027',$3,$4,$5,'Grade 1','A','monthly','Dynamic roster rehearsal','published')`,
- [id.assessment,id.school,id.teacher,id.assignment,id.book]);
- await client.query(`INSERT INTO assessment_attempts(
-  id,assessment_id,school_id,academic_year,student_id,attempt_number,status,submitted_at
- ) VALUES($1,$2,$3,'2026-2027',$4,1,'submitted',now())`,
- [id.formerAttempt,id.assessment,id.school,id.formerAttemptStudent]);
- await client.query(`INSERT INTO assessment_results(
-  assessment_id,school_id,academic_year,student_id,result_source,score,max_score,recorded_by
- ) VALUES($1,$2,'2026-2027',$3,'paper',8,10,$4)`,
- [id.assessment,id.school,id.formerResultStudent,id.teacher]);
 import { readFile } from 'node:fs/promises';
 import { schema } from '../src/schema.js';
 
@@ -65,6 +51,19 @@ try {
  await client.query(`INSERT INTO teacher_lesson_sessions(id,school_id,teacher_id,assignment_id,grade,section,book_id,unit_id,lesson_title)
  VALUES($1,$2,$3,$4,'Grade 1','A',$5,$6,'Lesson 1')`,[id.session,id.school,id.teacher,id.assignment,id.book,id.unit]);
 
+ await client.query(`INSERT INTO assessments(
+  id,school_id,academic_year,teacher_id,assignment_id,book_id,grade,section,
+  assessment_type,title,status
+ ) VALUES($1,$2,'2026-2027',$3,$4,$5,'Grade 1','A','monthly','Dynamic roster rehearsal','published')`,
+ [id.assessment,id.school,id.teacher,id.assignment,id.book]);
+ await client.query(`INSERT INTO assessment_attempts(
+  id,assessment_id,school_id,academic_year,student_id,attempt_number,status,submitted_at
+ ) VALUES($1,$2,$3,'2026-2027',$4,1,'submitted',now())`,
+ [id.formerAttempt,id.assessment,id.school,id.formerAttemptStudent]);
+ await client.query(`INSERT INTO assessment_results(
+  assessment_id,school_id,academic_year,student_id,result_source,score,max_score,recorded_by
+ ) VALUES($1,$2,'2026-2027',$3,'paper',8,10,$4)`,
+ [id.assessment,id.school,id.formerResultStudent,id.teacher]);
  const audited=await client.query(audit);
  const sets=Array.isArray(audited)?audited.filter(x=>x.command==='SELECT'):[audited];
  if (sets.slice(1).some(x=>x.rowCount>0)) throw new Error('Seeded legacy data has pre-migration audit findings: '+JSON.stringify(sets.slice(1).map(x=>x.rows)));
