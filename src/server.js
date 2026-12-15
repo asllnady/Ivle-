@@ -50,8 +50,8 @@ app.get('/api/admin/assessments',auth,allow('school_admin'),async(req,res)=>{
  COALESCE(er.approved,false) AS email_release_approved,er.approved_at AS email_release_approved_at
  FROM assessments a JOIN books b ON b.id=a.book_id AND b.school_id=a.school_id LEFT JOIN school_grade_levels g ON g.id=a.grade_level_id AND g.school_id=a.school_id LEFT JOIN school_academic_stages st ON st.id=g.stage_id AND st.school_id=g.school_id JOIN users u ON u.id=a.teacher_id AND u.school_id=a.school_id
  LEFT JOIN assessment_email_releases er ON er.assessment_id=a.id AND er.school_id=a.school_id
- WHERE a.school_id=$1 AND a.academic_year=$2 AND ($3='' OR a.assessment_type=$3) AND ($4='' OR a.academic_term_id=$4::uuid)
- ORDER BY a.created_at DESC`,[req.user.school_id,selectedYear,type,termId]);
+ WHERE a.school_id=$1 AND a.academic_year=$2 AND ($3='' OR a.assessment_type=$3) AND ($4::uuid IS NULL OR a.academic_term_id=$4::uuid)
+ ORDER BY a.created_at DESC`,[req.user.school_id,selectedYear,type,termId||null]);
  res.json(rows.rows);
 });
 app.put('/api/admin/assessments/:id/email-release',auth,allow('school_admin'),async(req,res)=>{
