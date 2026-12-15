@@ -151,12 +151,12 @@ function lessonContentHtml(value){
 window.renderStudentLessons=async function(){
  const box=$('#studentLessons');if(!box)return;try{
   const lessons=await api('/api/student/lessons');
-  box.innerHTML=lessons.map(function(s){return '<div class="item"><b>'+esc(s.lesson_title)+'</b><p>'+esc(s.book_title)+' · '+esc(s.grade)+' · '+esc(s.unit_title||'')+'</p><button type="button" data-student-lesson="'+esc(s.id)+'">مشاهدة شرح المعلم</button></div>';}).join('')||'<p class="muted">لا توجد شروحات منشورة لمقرراتك حالياً.</p>';
+  box.innerHTML=lessons.map(function(s){return '<div class="item"><b>'+esc(s.lesson_title)+'</b>'+(s.lesson_description?'<p class="muted">'+esc(s.lesson_description)+'</p>':'')+'<p>'+esc(s.book_title)+' · '+esc(s.grade)+'</p><button type="button" data-student-lesson="'+esc(s.id)+'">مشاهدة شرح المعلم</button></div>';}).join('')||'<p class="muted">لا توجد شروحات منشورة لمقرراتك حالياً.</p>';
   box.querySelectorAll('[data-student-lesson]').forEach(function(b){b.onclick=async function(){try{
    const s=await api('/api/student/lessons/'+b.dataset.studentLesson);let viewer=$('#studentLessonViewer');
    if(!viewer){viewer=document.createElement('section');viewer.id='studentLessonViewer';viewer.className='panel';box.after(viewer);}
    const content=s.lesson_content?'<article class="lesson-content">'+lessonContentHtml(s.lesson_content)+'</article>':(s.pages||[]).map(function(p){return '<div class="student-board-page"><canvas class="studentCanvas" data-elements="'+esc(JSON.stringify(p.elements))+'"></canvas><small>صفحة '+p.page_number+'</small></div>';}).join('');
-   viewer.innerHTML='<h3>'+esc(s.lesson_title)+'</h3><p class="muted">'+esc(s.book_title)+' · '+esc(s.grade)+'</p>'+content+(s.notes||[]).map(function(n){return '<div class="notice"><b>ملاحظة المعلم</b><p>'+esc(n.content)+'</p></div>';}).join('');
+   viewer.innerHTML=(s.title||s.lesson_description?'<div class="notice">'+(s.title?'<b>'+esc(s.title)+'</b>':'')+(s.lesson_description?'<p>'+esc(s.lesson_description)+'</p>':'')+'</div>':'')+'<h3>'+esc(s.lesson_title)+'</h3><p class="muted">'+esc(s.book_title)+' · '+esc(s.grade)+'</p>'+content+(s.notes||[]).map(function(n){return '<div class="notice"><b>ملاحظة المعلم</b><p>'+esc(n.content)+'</p></div>';}).join('');
    viewer.querySelectorAll('canvas').forEach(function(canvas){try{boardDraw(canvas,JSON.parse(canvas.dataset.elements));}catch{}});
    
    const ask=document.createElement('section');ask.className='panel';ask.innerHTML='<h4>اسأل المعلم عن هذا الدرس</h4><div class="list" id="lessonMessages"></div><form id="askTeacher"><label>سؤالك<textarea name="message" rows="3" required maxlength="5000" placeholder="اكتب سؤالك للمعلم"></textarea></label><button>إرسال السؤال</button></form>';viewer.append(ask);
