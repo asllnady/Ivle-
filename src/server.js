@@ -488,6 +488,54 @@ app.post('/api/users/import-csv',auth,allow('school_admin'),async(req,res)=>{
 });
 app.get('/api/admin/academic-year',auth,allow('school_admin'),async(req,res)=>{const r=await q('SELECT academic_year,updated_at FROM school_academic_year_settings WHERE school_id=$1',[req.user.school_id]);if(!r.rowCount)return res.status(404).json({error:'academic_year_not_configured'});res.json(r.rows[0]);});
 app.put('/api/admin/academic-year',auth,allow('school_admin'),async(req,res)=>{const year=typeof req.body?.academic_year==='string'?req.body.academic_year.trim():'';const m=year.match(/^(\d{4})-(\d{4})$/);if(!m||Number(m[2])!==Number(m[1])+1)return res.status(400).json({error:'invalid_academic_year'});const client=await pool.connect();try{await client.query('BEGIN');const pending=await client.query("SELECT COUNT(*)::int AS count FROM enrollments WHERE school_id=$1 AND status='active' AND academic_year<>$2",[req.user.school_id,year]);if(pending.rows[0].count>0){await client.query('ROLLBACK');return res.status(409).json({error:'students_need_year_transition',remaining_count:pending.rows[0].count});}const saved=await client.query("INSERT INTO school_academic_year_settings(school_id,academic_year,updated_by,updated_at) VALUES($1,$2,$3,now()) ON CONFLICT(school_id) DO UPDATE SET academic_year=EXCLUDED.academic_year,updated_by=EXCLUDED.updated_by,updated_at=now() RETURNING academic_year,updated_at",[req.user.school_id,year,req.user.sub]);await client.query('COMMIT');res.json(saved.rows[0]);}catch(e){await client.query('ROLLBACK');console.error(e);res.status(500).json({error:'academic_year_update_failed'});}finally{client.release();}});
+app.get('/api/admin/academic-terms',auth,allow('school_admin'),async(req,res)=>{
+ const year=String(req.query.academic_year||'').trim();
+ if(year&&!/^\\d{4}-\\d{4}$/.test(year))return res.status(400).json({error:'invalid_academic_year'});
+ const current=await q('SELECT academic_year FROM school_academic_year_settings WHERE school_id=$1',[req.user.school_id]);
+ const selectedYear=year||current.rows[0]?.academic_year;
+ if(!selectedYear)return res.status(409).json({error:'academic_year_not_configured'});
+ const rows=await q(`SELECT t.*,
+  (SELECT count(*)::int FROM teacher_lesson_sessions s WHERE s.school_id=t.school_id AND s.academic_year=t.academic_year AND s.academic_term_id=t.id) AS lesson_count,
+  (SELECT count(*)::int FROM assessments a WHERE a.school_id=t.school_id AND a.academic_year=t.academic_year AND a.academic_term_id=t.id) AS assessment_count
+  FROM school_academic_terms t WHERE t.school_id=$1 AND t.academic_year=$2
+  ORDER BY t.term_order,t.created_at,t.name`,[req.user.school_id,selectedYear]);
+ res.json({academic_year:selectedYear,terms:rows.rows});
+});
+app.get('/api/admin/academic-terms/templates',auth,allow('school_admin'),(req,res)=>{
+ res.json([{name:'الفصل الأول',term_order:1},{name:'الفصل الثاني',term_order:2}]);
+});
+app.post('/api/admin/academic-terms',auth,allow('school_admin'),async(req,res)=>{
+ const name=typeof req.body?.name==='string'?req.body.name.trim():'';
+ const order=Number(req.body?.term_order??1);
+ if(!name||name.length>80||!Number.isInteger(order)||order<1||order>20)return res.status(400).json({error:'invalid_academic_term'});
+ const year=await q('SELECT academic_year FROM school_academic_year_settings WHERE school_id=$1',[req.user.school_id]);
+ if(!year.rowCount)return res.status(409).json({error:'academic_year_not_configured'});
+ try{
+  const saved=await q(`INSERT INTO school_academic_terms(school_id,academic_year,name,term_order,created_by)
+   VALUES($1,$2,$3,$4,$5) RETURNING *`,[req.user.school_id,year.rows[0].academic_year,name,order,req.user.sub]);
+  res.status(201).json(saved.rows[0]);
+ }catch(e){if(e.code==='23505')return res.status(409).json({error:'academic_term_already_exists'});throw e;}
+});
+app.patch('/api/admin/academic-terms/:id/close',auth,allow('school_admin'),async(req,res)=>{
+ const saved=await q(`UPDATE school_academic_terms SET status='closed',closed_by=$1,closed_at=now(),updated_at=now()
+  WHERE id=$2 AND school_id=$3 AND status='open' RETURNING *`,[req.user.sub,req.params.id,req.user.school_id]);
+ if(!saved.rowCount)return res.status(404).json({error:'open_academic_term_not_found'});
+ res.json(saved.rows[0]);
+});
+app.patch('/api/admin/academic-terms/:id/reopen',auth,allow('super_admin'),async(req,res)=>{
+ const schoolId=String(req.body?.school_id||'').trim();
+ if(!schoolId)return res.status(400).json({error:'school_id_required'});
+ const saved=await q(`UPDATE school_academic_terms SET status='open',closed_by=NULL,closed_at=NULL,updated_at=now()
+  WHERE id=$1 AND school_id=$2 AND status='closed' RETURNING *`,[req.params.id,schoolId]);
+ if(!saved.rowCount)return res.status(404).json({error:'closed_academic_term_not_found'});
+ res.json(saved.rows[0]);
+});
+app.get('/api/teacher/academic-terms',auth,allow('teacher'),async(req,res)=>{
+ const r=await q(`SELECT t.id,t.name,t.academic_year,t.term_order FROM school_academic_terms t
+  JOIN school_academic_year_settings ay ON ay.school_id=t.school_id AND ay.academic_year=t.academic_year
+  WHERE t.school_id=$1 AND t.status='open' ORDER BY t.term_order,t.created_at,t.name`,[req.user.school_id]);
+ res.json(r.rows);
+});
 function cleanAcademicStages(stages){
  if(!Array.isArray(stages)||!stages.length||stages.length>20)throw new Error('academic_structure_required');
  const clean=[],stageNames=new Set();
