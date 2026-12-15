@@ -1236,29 +1236,29 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     assert.equal(adminAssignments.data.find(x => x.grade_link_id === gradeA).grade_status, 'active',
       'admin assignment list reflects the restored active state');
 
-    // Published assessments keep their original audience after enrollment labels
-    // change; current enrollment must not grant access to outsiders.
-    const audienceStudent = await addUser(schoolA, 'Audience Snapshot Student ' + randomUUID(), 'student', 'Legacy Grade', 'Legacy Section');
+    // Published assessment eligibility is computed from current enrollment.
+    // Existing attempts/results remain available as history after enrollment changes.
+    const audienceStudent = await addUser(schoolA, 'Dynamic Roster Student ' + randomUUID(), 'student', 'Legacy Grade', 'Legacy Section');
     await pool.query(
       "INSERT INTO enrollments(school_id,student_id,grade,section,academic_year,status,stage_name) VALUES($1,$2,'Legacy Grade','Legacy Section','2027-2028','active','Legacy Stage')",
       [schoolA, audienceStudent.id]
     );
     const audienceOnlineAssessment = (await pool.query(
-      "INSERT INTO assessments(school_id,academic_year,teacher_id,assignment_id,book_id,grade,section,assessment_type,title,delivery_mode,max_score,status) VALUES($1,'2027-2028',$2,$3,$4,'Legacy Grade','Legacy Section','monthly','Frozen audience online test','both',10,'published') RETURNING id",
+      "INSERT INTO assessments(school_id,academic_year,teacher_id,assignment_id,book_id,grade,section,assessment_type,title,delivery_mode,max_score,status) VALUES($1,'2027-2028',$2,$3,$4,'Legacy Grade','Legacy Section','monthly','Dynamic roster online test','both',10,'published') RETURNING id",
       [schoolA, teacherA.id, assignmentA, bookA]
     )).rows[0].id;
     const audiencePaperAssessment = (await pool.query(
-      "INSERT INTO assessments(school_id,academic_year,teacher_id,assignment_id,book_id,grade,section,assessment_type,title,delivery_mode,max_score,status) VALUES($1,'2027-2028',$2,$3,$4,'Legacy Grade','Legacy Section','midterm','Frozen audience paper test','paper',20,'published') RETURNING id",
+      "INSERT INTO assessments(school_id,academic_year,teacher_id,assignment_id,book_id,grade,section,assessment_type,title,delivery_mode,max_score,status) VALUES($1,'2027-2028',$2,$3,$4,'Legacy Grade','Legacy Section','midterm','Dynamic roster paper test','paper',20,'published') RETURNING id",
       [schoolA, teacherA.id, assignmentA, bookA]
     )).rows[0].id;
-    const frozenAudience = await pool.query(
+    const currentRoster = await pool.query(
       'SELECT grade_snapshot,section_snapshot,stage_name_snapshot FROM assessment_audience WHERE assessment_id=$1 AND student_id=$2',
       [audienceOnlineAssessment, audienceStudent.id]
     );
     assert.deepEqual(
-      [frozenAudience.rows[0]?.grade_snapshot,frozenAudience.rows[0]?.section_snapshot,frozenAudience.rows[0]?.stage_name_snapshot],
+      [currentRoster.rows[0]?.grade_snapshot,currentRoster.rows[0]?.section_snapshot,currentRoster.rows[0]?.stage_name_snapshot],
       ['Legacy Grade','Legacy Section','Legacy Stage'],
-      'publishing snapshots the exact student class and stage'
+      'the computed roster reflects the live matching enrollment'
     );
     await pool.query(
       "INSERT INTO assessment_questions(assessment_id,question_text,question_type,options,correct_answer,points,position) VALUES($1,'One plus one?','multiple_choice',jsonb_build_array('2','3'),'2',10,1)",
@@ -1268,55 +1268,65 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
       "UPDATE enrollments SET grade='الوحدة الدراسية',section=NULL,stage_name='ملحق دراسي' WHERE school_id=$1 AND student_id=$2 AND academic_year='2027-2028'",
       [schoolA, audienceStudent.id]
     );
-    assert.equal((await request('/api/student/assessments', audienceStudent)).data.some(x => x.id === audienceOnlineAssessment), true,
-      'student retains access to the published test after current enrollment is converted');
-    assert.equal((await request('/api/student/assessments/' + audienceOnlineAssessment, audienceStudent)).status, 200,
-      'student can open the published test using the frozen audience');
+    const rosterAfterChange = await pool.query(
+      'SELECT count(*)::int AS count FROM assessment_audience WHERE assessment_id=$1 AND student_id=$2',
+      [audienceOnlineAssessment, audienceStudent.id]
+    );
+    assert.equal(rosterAfterChange.rows[0].count, 0,
+      'changing the current enrollment removes eligibility without a saved audience snapshot');
+    assert.equal((await request('/api/student/assessments', audienceStudent)).data.some(x => x.id === audienceOnlineAssessment), false,
+      'a student outside the current matching enrollment cannot see a new published assessment');
+    assert.equal((await request('/api/student/assessments/' + audienceOnlineAssessment, audienceStudent)).status, 404,
+      'a student outside the current matching enrollment cannot open a new published assessment');
+    assert.equal((await request('/api/student/assessments/' + audienceOnlineAssessment + '/start', audienceStudent, 'POST')).status, 404,
+      'a student outside the current matching enrollment cannot start a new attempt');
     assert.equal((await request('/api/student/assessments/' + audienceOnlineAssessment, studentB)).status, 404,
-      'a student outside the frozen audience cannot open the test');
-    const audienceAttempt = await request('/api/student/assessments/' + audienceOnlineAssessment + '/start', audienceStudent, 'POST');
-    assert.equal(audienceAttempt.status, 201, 'frozen audience member can start the test after enrollment conversion');
-    const audienceQuestion = (await pool.query('SELECT id FROM assessment_questions WHERE assessment_id=$1', [audienceOnlineAssessment])).rows[0].id;
-    const audienceSubmission = await request('/api/student/assessments/' + audienceOnlineAssessment + '/submit', audienceStudent, 'POST', {
-      attempt_id: audienceAttempt.data.attempt.id,
-      answers: [{ question_id: audienceQuestion, answer_text: '2' }]
-    });
-    assert.equal(audienceSubmission.status, 201, 'frozen audience member can submit after enrollment conversion');
-    const outsiderAudienceAttempt = (await pool.query(
+      'a student outside the assessment school cannot open the assessment');
+
+    const historicalAttempt = (await pool.query(
       "INSERT INTO assessment_attempts(assessment_id,school_id,academic_year,student_id,attempt_number,status,submitted_at) VALUES($1,$2,'2027-2028',$3,1,'submitted',now()) RETURNING id",
-      [audienceOnlineAssessment, schoolA, studentB.id]
+      [audienceOnlineAssessment, schoolA, audienceStudent.id]
     )).rows[0].id;
+    await pool.query(
+      "INSERT INTO assessment_results(assessment_id,school_id,academic_year,student_id,attempt_id,result_source,score,max_score,recorded_by,teacher_approved,teacher_approved_by,teacher_approved_at) VALUES($1,$2,'2027-2028',$3,$4,'online',10,10,$5,true,$5,now())",
+      [audienceOnlineAssessment, schoolA, audienceStudent.id, historicalAttempt, teacherA.id]
+    );
+    await pool.query("UPDATE assessments SET status='closed' WHERE id=$1", [audienceOnlineAssessment]);
+    const historicalRoster = await pool.query(
+      'SELECT student_id FROM assessment_audience WHERE assessment_id=$1 AND student_id=$2',
+      [audienceOnlineAssessment, audienceStudent.id]
+    );
+    assert.equal(historicalRoster.rowCount, 1,
+      'existing results and attempts remain visible through the computed historical view');
+    assert.equal((await request('/api/student/assessments/' + audienceOnlineAssessment, audienceStudent)).status, 200,
+      'the student can still review a historical closed assessment');
+    assert.equal((await request('/api/student/assessments/' + audienceOnlineAssessment + '/start', audienceStudent, 'POST')).status, 404,
+      'historical access does not grant permission to start another attempt');
     const audienceAttemptsList = await request('/api/teacher/assessments/' + audienceOnlineAssessment + '/attempts', teacherA);
     assert.equal(audienceAttemptsList.status, 200);
     assert.deepEqual(audienceAttemptsList.data.map(x => x.student_id), [audienceStudent.id],
-      'teacher attempt list excludes students outside the frozen assessment audience');
-    assert.equal((await request('/api/teacher/assessments/attempts/' + outsiderAudienceAttempt + '/grade', teacherA, 'POST', {
-      score: 5, feedback: 'Must not grade a non-audience attempt'
-    })).status, 404, 'teacher cannot grade an attempt from outside the frozen audience');
+      'teacher attempt history remains available after enrollment changes');
     const audienceTeacherResults = await request('/api/teacher/assessments/' + audienceOnlineAssessment + '/results', teacherA);
     assert.equal(audienceTeacherResults.status, 200);
     assert.ok(audienceTeacherResults.data.students.some(x => x.student_id === audienceStudent.id),
-      'teacher result roster uses the frozen audience');
-    assert.equal((await request('/api/teacher/assessments/' + audienceOnlineAssessment + '/results/' + audienceStudent.id + '/approve', teacherA, 'POST')).status, 200,
-      'teacher can approve a result after the student enrollment changes');
-    const audiencePaper = await request('/api/teacher/assessments/' + audiencePaperAssessment + '/paper-results', teacherA, 'POST', {
-      results: [{ student_id: audienceStudent.id, score: 18, feedback: 'Frozen audience paper result' }]
-    });
-    assert.equal(audiencePaper.status, 200, 'teacher can enter paper results for a frozen audience member');
+      'teacher result history remains available after enrollment changes');
+    assert.equal((await request('/api/teacher/assessments/' + audiencePaperAssessment + '/paper-results', teacherA, 'POST', {
+      results: [{ student_id: audienceStudent.id, score: 18, feedback: 'Not currently enrolled' }]
+    })).status, 404, 'paper results cannot be entered for a student outside the current matching enrollment');
     const audienceReport = await request('/api/admin/assessments/' + audienceOnlineAssessment + '/report', schoolAdminA);
     assert.equal(audienceReport.status, 200);
     assert.equal(audienceReport.data.students.some(x => x.student_id === audienceStudent.id), true,
-      'assessment report retains the original audience after enrollment conversion');
+      'administration retains access to historical assessment results');
     const audienceAnnual = await request('/api/admin/annual-grade-report?academic_year=2027-2028&grade=Legacy%20Grade&section=Legacy%20Section', schoolAdminA);
     assert.equal(audienceAnnual.status, 200);
     assert.equal(audienceAnnual.data.rows.some(x => x.student_id === audienceStudent.id && x.monthly_exam_count === 1),
-      true, 'annual report groups results by the original audience class');
+      true, 'annual reports preserve results under the assessment academic year and class');
     assert.equal((await request('/api/student/assessment-results', audienceStudent)).data.some(x => x.academic_year === '2027-2028'),
-      true, 'student can still review approved historical results after enrollment conversion');
+      true, 'the student can still review an approved historical result');
     const audienceExcelResponse = await fetch(base + '/api/admin/export/students.xlsx?academic_year=2027-2028', {
       headers: { authorization: 'Bearer ' + token(schoolAdminA) }
     });
-    assert.equal(audienceExcelResponse.status, 200, 'school admin can export the frozen historical audience');
+    assert.equal(audienceExcelResponse.status, 200, 'school admin can export historical assessment results');
     const audienceExcelBytes = Buffer.from(await audienceExcelResponse.arrayBuffer());
     const firstSheetNameLength = audienceExcelBytes.readUInt16LE(26);
     const firstSheetExtraLength = audienceExcelBytes.readUInt16LE(28);
@@ -1324,12 +1334,11 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     const firstSheetDataLength = audienceExcelBytes.readUInt32LE(22);
     const firstSheetXml = audienceExcelBytes.subarray(firstSheetDataStart, firstSheetDataStart + firstSheetDataLength).toString('utf8');
     const audienceStudentName = (await pool.query('SELECT full_name FROM users WHERE id=$1', [audienceStudent.id])).rows[0].full_name;
-    assert.ok(firstSheetXml.includes(audienceStudentName), 'Excel student roster includes a student whose current enrollment was converted');
-    assert.ok(firstSheetXml.includes('الوحدة الدراسية'), 'Excel student roster shows the current enrollment grade');
-    assert.ok(!firstSheetXml.includes('Legacy Grade'), 'Excel student roster does not duplicate the student under a historical audience grade');
-    assert.equal(firstSheetXml.split(audienceStudentName).length - 1, 1, 'Excel student roster lists the student only once');
-    assert.ok(audienceExcelBytes.toString('utf8').includes('Legacy Grade'), 'historical grade snapshots remain in the assessment report worksheets');
-
+    assert.ok(firstSheetXml.includes(audienceStudentName), 'Excel current roster includes the converted enrollment');
+    assert.ok(firstSheetXml.includes('الوحدة الدراسية'), 'Excel roster shows the current enrollment grade');
+    assert.ok(!firstSheetXml.includes('Legacy Grade'), 'Excel roster does not reintroduce the old class as a current enrollment');
+    assert.equal(firstSheetXml.split(audienceStudentName).length - 1, 1, 'Excel current roster lists the student only once');
+    assert.ok(audienceExcelBytes.toString('utf8').includes('Legacy Grade'), 'historical assessment worksheets retain the assessment class');
     const retirementLessonFixture = (await pool.query(
       "INSERT INTO teacher_lesson_sessions(school_id,teacher_id,assignment_id,grade,section,book_id,title,lesson_title,status,academic_year) VALUES($1,$2,$3,'Grade 6','A',$4,'Retirement fixture','Disposable lesson','draft','2026-2027') RETURNING id",
       [schoolA, teacherA.id, assignmentA, bookA]
