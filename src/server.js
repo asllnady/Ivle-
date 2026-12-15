@@ -297,7 +297,7 @@ app.post('/api/schools/:id/retirement-execute',auth,allow('super_admin'),async(r
    (SELECT COUNT(*)::int FROM homework_submissions WHERE school_id=$1) AS homework_submissions_retained,
    (SELECT COUNT(*)::int FROM assessments WHERE school_id=$1) AS assessments_retained,
    (SELECT COUNT(*)::int FROM assessment_attempts WHERE school_id=$1) AS attempts_retained,
-   (SELECT COUNT(*)::int FROM assessment_results WHERE school_id=$1) AS results_retained,
+   (SELECT COUNT(*)::int FROM assessment_results WHERE school_id=$1) AS results_retained`,[school.id]);
   await client.query('COMMIT');
   res.json({school_id:school.id,name:school.name,status:'suspended',removed,retained:retained.rows[0],school_and_accounts_preserved:true,production_action_requires_separate_explicit_confirmation:true});
  }catch(error){
