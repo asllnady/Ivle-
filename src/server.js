@@ -170,7 +170,6 @@ const schoolRetirementSnapshotQueries = [
  ['assessment_results', 'SELECT to_jsonb(t) AS row_json FROM assessment_results t WHERE t.school_id=$1'],
  ['assessment_email_releases', 'SELECT to_jsonb(t) AS row_json FROM assessment_email_releases t WHERE t.school_id=$1'],
  ['assessment_email_delivery_logs', 'SELECT to_jsonb(t) AS row_json FROM assessment_email_delivery_logs t WHERE t.school_id=$1'],
- ['assessment_audience', 'SELECT to_jsonb(t) AS row_json FROM assessment_audience t WHERE t.school_id=$1']
 ];
 async function getSchoolRetirementInventory(client,schoolId){
  const result=await client.query(`SELECT s.id AS school_id,s.name,s.status,
@@ -298,8 +297,7 @@ app.post('/api/schools/:id/retirement-execute',auth,allow('super_admin'),async(r
    (SELECT COUNT(*)::int FROM homework_submissions WHERE school_id=$1) AS homework_submissions_retained,
    (SELECT COUNT(*)::int FROM assessments WHERE school_id=$1) AS assessments_retained,
    (SELECT COUNT(*)::int FROM assessment_attempts WHERE school_id=$1) AS attempts_retained,
-   (SELECT COUNT(*)::int FROM assessment_results WHERE school_id=$1) AS results_retained,
-   (SELECT COUNT(*)::int FROM assessment_audience WHERE school_id=$1) AS assessment_audience_retained`,[school.id]);
+   (SELECT COUNT(*)::int FROM assessment_results WHERE school_id=$1) AS results_retained`,[school.id]);
   await client.query('COMMIT');
   res.json({school_id:school.id,name:school.name,status:'suspended',removed,retained:retained.rows[0],school_and_accounts_preserved:true,production_action_requires_separate_explicit_confirmation:true});
  }catch(error){
@@ -747,7 +745,7 @@ app.post('/api/student/assessments/:id/start',auth,allow('student'),async(req,re
  try{
   await client.query('BEGIN');
   await client.query('SELECT id FROM users WHERE id=$1 FOR UPDATE',[req.user.sub]);
-  const a=await client.query(`SELECT a.* FROM assessments a JOIN users u ON u.id=$3 AND u.school_id=a.school_id AND u.role='student' AND u.is_active=true JOIN assessment_audience aa ON aa.assessment_id=a.id AND aa.school_id=a.school_id AND aa.academic_year=a.academic_year AND aa.student_id=u.id JOIN school_academic_year_settings ay ON ay.school_id=a.school_id AND ay.academic_year=a.academic_year WHERE a.id=$1 AND a.school_id=$2 AND a.status='published' AND a.delivery_mode IN ('online','both') AND (a.starts_at IS NULL OR a.starts_at<=now()) AND (a.ends_at IS NULL OR a.ends_at>now()) FOR SHARE OF a,u,aa`,[req.params.id,req.user.school_id,req.user.sub]);
+  const a=await client.query(`SELECT a.* FROM assessments a JOIN users u ON u.id=$3 AND u.school_id=a.school_id AND u.role='student' AND u.is_active=true JOIN enrollments en ON en.school_id=a.school_id AND en.student_id=u.id AND en.academic_year=a.academic_year AND en.grade=a.grade AND (a.grade_level_id IS NULL OR en.grade_level_id=a.grade_level_id) AND en.section IS NOT DISTINCT FROM a.section AND en.status='active' JOIN assessment_audience aa ON aa.assessment_id=a.id AND aa.school_id=a.school_id AND aa.academic_year=a.academic_year AND aa.student_id=u.id JOIN school_academic_year_settings ay ON ay.school_id=a.school_id AND ay.academic_year=a.academic_year WHERE a.id=$1 AND a.school_id=$2 AND a.status='published' AND a.delivery_mode IN ('online','both') AND (a.starts_at IS NULL OR a.starts_at<=now()) AND (a.ends_at IS NULL OR a.ends_at>now()) FOR SHARE OF a,u,en`,[req.params.id,req.user.school_id,req.user.sub]);
   if(!a.rowCount){await client.query('ROLLBACK');return res.status(404).json({error:'assessment_not_available'});}
   const existing=await client.query(`SELECT id,attempt_number,started_at FROM assessment_attempts WHERE assessment_id=$1 AND student_id=$2 AND status='in_progress' ORDER BY attempt_number DESC LIMIT 1 FOR UPDATE`,[req.params.id,req.user.sub]);
   if(existing.rowCount){await client.query('COMMIT');return res.json({attempt:existing.rows[0],resumed:true});}

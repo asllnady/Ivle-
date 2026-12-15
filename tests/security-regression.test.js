@@ -204,3 +204,35 @@ test('database schema preserves school, lesson, homework and submission ownershi
   assert.ok(schema.includes('UNIQUE(submission_id,question_id)'));
   assert.ok(schema.includes('school_id uuid NOT NULL REFERENCES schools(id)'));
 });
+
+
+test('assessment audience is a computed view, never a stored snapshot table or publication trigger', () => {
+  assert.match(schema, /CREATE OR REPLACE VIEW assessment_audience AS/);
+  assert.doesNotMatch(schema, /CREATE TABLE IF NOT EXISTS assessment_audience/);
+  assert.match(schema, /DROP COLUMN IF EXISTS audience_locked_at/);
+  assert.doesNotMatch(schema, /CREATE OR REPLACE FUNCTION snapshot_assessment_audience|CREATE TRIGGER trg_snapshot_assessment_audience/);
+  assert.match(schema, /JOIN enrollments en/);
+  assert.match(schema, /JOIN assessment_results z/);
+  assert.match(schema, /JOIN assessment_attempts t/);
+});
+
+test('historical assessment viewing is preserved while new attempts require current enrollment', () => {
+  for (const path of ['/api/student/assessments', '/api/student/assessments/:id']) {
+    const line = route('get', path);
+    assert.match(line, /JOIN assessment_audience aa/);
+  }
+  const start = route('post', '/api/student/assessments/:id/start');
+  assert.match(start, /JOIN enrollments en/);
+  for (const condition of [
+    "en.status='active'",
+    'en.academic_year=a.academic_year',
+    'en.grade=a.grade',
+    'en.section IS NOT DISTINCT FROM a.section'
+  ]) assert.ok(start.includes(condition), 'current enrollment eligibility missing for new attempt: ' + condition);
+});
+test('assessment result and attempt writes remain intact and independent of audience persistence', () => {
+  assert.match(server, /INSERT INTO assessment_results/);
+  assert.match(server, /INSERT INTO assessment_attempts/);
+  assert.match(server, /UPDATE assessment_attempts SET/);
+  assert.match(server, /assessment_results z/);
+});
