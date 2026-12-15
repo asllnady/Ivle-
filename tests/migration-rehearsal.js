@@ -160,6 +160,14 @@ try {
  await client.query('BEGIN');
  await client.query(schema);
  await client.query('COMMIT');
+ const audienceAfterFullSchema = await client.query(
+  'SELECT student_id FROM assessment_audience WHERE assessment_id=$1 ORDER BY student_id',[id.assessment]
+ );
+ if (audienceAfterFullSchema.rowCount!==2 ||
+     audienceAfterFullSchema.rows.some(row=>row.student_id===id.student) ||
+     !audienceAfterFullSchema.rows.some(row=>row.student_id===id.formerResultStudent) ||
+     !audienceAfterFullSchema.rows.some(row=>row.student_id===id.formerAttemptStudent))
+  throw new Error('Full schema initialization changed the historical audience by including a current-only enrollee or dropping a student with recorded history: '+JSON.stringify(audienceAfterFullSchema.rows));
  const check=await client.query(`SELECT b.school_id,
  (SELECT count(*)::int FROM units WHERE book_id=b.id) units,
  (SELECT count(*)::int FROM lessons_chunks WHERE book_id=b.id) lessons,
