@@ -1464,8 +1464,14 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
       'retirement retains assessment attempts');
     assert.ok(retirementExecute.data.retained.results_retained >= 1,
       'retirement retains assessment results');
-    assert.ok(retirementExecute.data.retained.assessment_audience_retained >= 1,
-      'retirement retains frozen assessment audience history');
+    assert.equal(retirementExecute.data.retained.assessment_audience_retained, undefined,
+      'retirement does not count or retain a persisted audience snapshot table');
+    const dynamicHistoryAfterRetirement = await pool.query(
+      'SELECT count(*)::int AS count FROM assessment_audience WHERE school_id=$1',
+      [schoolA]
+    );
+    assert.ok(dynamicHistoryAfterRetirement.rows[0].count >= 1,
+      'historical result and attempt rows still populate the read-only computed view');
     assert.ok(retirementExecute.data.retained.lesson_notes_retained >= 1,
       'retirement reports retained teacher lesson notes');
     assert.ok(retirementExecute.data.retained.whiteboard_pages_retained >= 1,
