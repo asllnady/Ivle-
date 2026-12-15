@@ -216,23 +216,20 @@ test('assessment audience is a computed view, never a stored snapshot table or p
   assert.match(schema, /JOIN assessment_attempts t/);
 });
 
-test('student assessment list, detail and start require the current matching active enrollment', () => {
-  for (const [method, path] of [
-    ['get', '/api/student/assessments'],
-    ['get', '/api/student/assessments/:id'],
-    ['post', '/api/student/assessments/:id/start']
-  ]) {
-    const line = route(method, path);
-    assert.match(line, /JOIN enrollments en/);
-    for (const condition of [
-      "en.status='active'",
-      'en.academic_year=a.academic_year',
-      'en.grade=a.grade',
-      'en.section IS NOT DISTINCT FROM a.section'
-    ]) assert.ok(line.includes(condition), 'current enrollment eligibility missing: ' + condition);
+test('historical assessment viewing is preserved while new attempts require current enrollment', () => {
+  for (const path of ['/api/student/assessments', '/api/student/assessments/:id']) {
+    const line = route('get', path);
+    assert.match(line, /JOIN assessment_audience aa/);
   }
+  const start = route('post', '/api/student/assessments/:id/start');
+  assert.match(start, /JOIN enrollments en/);
+  for (const condition of [
+    "en.status='active'",
+    'en.academic_year=a.academic_year',
+    'en.grade=a.grade',
+    'en.section IS NOT DISTINCT FROM a.section'
+  ]) assert.ok(start.includes(condition), 'current enrollment eligibility missing for new attempt: ' + condition);
 });
-
 test('assessment result and attempt writes remain intact and independent of audience persistence', () => {
   assert.match(server, /INSERT INTO assessment_results/);
   assert.match(server, /INSERT INTO assessment_attempts/);
