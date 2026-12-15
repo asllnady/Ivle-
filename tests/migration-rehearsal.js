@@ -79,12 +79,11 @@ try {
   'SELECT student_id,grade_snapshot,section_snapshot,enrollment_status_snapshot FROM assessment_audience WHERE assessment_id=$1 ORDER BY student_id',
   [id.assessment]
  );
- if (audienceRows.rowCount !== 3) throw new Error('Audience migration did not preserve the current enrollee and historical result/attempt students: '+JSON.stringify(audienceRows.rows));
- const currentAudience = audienceRows.rows.find(row => row.student_id===id.student);
+ if (audienceRows.rowCount !== 2) throw new Error('Audience migration did not limit historical backfill to students with recorded results or attempts: '+JSON.stringify(audienceRows.rows));
  const formerResultAudience = audienceRows.rows.find(row => row.student_id===id.formerResultStudent);
  const formerAttemptAudience = audienceRows.rows.find(row => row.student_id===id.formerAttemptStudent);
- if (!currentAudience || currentAudience.grade_snapshot!=='Grade 1' || currentAudience.section_snapshot!=='A')
-  throw new Error('Audience migration did not snapshot the exact current enrollment.');
+ if (audienceRows.rows.some(row => row.student_id===id.student))
+  throw new Error('Audience migration incorrectly added a student based only on current enrollment.');
  if (!formerResultAudience || formerResultAudience.enrollment_status_snapshot!=='completed')
   throw new Error('Audience migration did not preserve a former student represented by a result.');
  if (!formerAttemptAudience || formerAttemptAudience.enrollment_status_snapshot!=='completed')
@@ -94,11 +93,11 @@ try {
   [id.school,id.student]
  );
  const frozenAfterEnrollmentChange = await client.query(
-  'SELECT grade_snapshot,stage_name_snapshot FROM assessment_audience WHERE assessment_id=$1 AND student_id=$2',
+  'SELECT count(*)::int AS count FROM assessment_audience WHERE assessment_id=$1 AND student_id=$2',
   [id.assessment,id.student]
  );
- if (frozenAfterEnrollmentChange.rows[0]?.grade_snapshot!=='Grade 1')
-  throw new Error('Audience snapshot changed after the current enrollment was edited.');
+ if (frozenAfterEnrollmentChange.rows[0]?.count!==0)
+  throw new Error('A student with no historical result or attempt was added to the legacy audience.');
  await client.query(
   "UPDATE enrollments SET grade='Grade 1',stage_name=NULL WHERE school_id=$1 AND student_id=$2 AND academic_year='2026-2027'",
   [id.school,id.student]
@@ -114,7 +113,7 @@ try {
  const resultCountAfterAudienceMigration = (await client.query(
   'SELECT count(*)::int AS count FROM assessment_results WHERE assessment_id=$1',[id.assessment]
  )).rows[0].count;
- if (audienceCountAfterRepeat!==3 || attemptCountAfterAudienceMigration!==attemptCountBeforeAudienceMigration || resultCountAfterAudienceMigration!==resultCountBeforeAudienceMigration)
+ if (audienceCountAfterRepeat!==2 || attemptCountAfterAudienceMigration!==attemptCountBeforeAudienceMigration || resultCountAfterAudienceMigration!==resultCountBeforeAudienceMigration)
   throw new Error('Repeated audience migration changed audience, attempt or result counts.');
 
  // Verify the live trigger path separately from migration backfill: a draft has
