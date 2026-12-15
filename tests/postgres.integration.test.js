@@ -879,6 +879,16 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     const lessonA = await addLesson(schoolA, teacherA.id, assignmentA, bookA, 'A', 'Section A lesson');
     const lessonB = await addLesson(schoolA, teacherA.id, assignmentA, bookA, 'B', 'Section B lesson');
     const lessonC = await addLesson(schoolB, teacherB.id, assignmentB, bookB, 'A', 'School B lesson');
+    const lessonWithNote = await addLesson(schoolA, teacherA.id, assignmentA, bookA, 'A', 'Lesson protected by teacher note');
+    await pool.query(
+      "INSERT INTO teacher_lesson_notes(session_id,teacher_id,visibility,content) VALUES($1,$2,'private','Keep this teacher note')",
+      [lessonWithNote, teacherA.id]
+    );
+    const lessonWithWhiteboard = await addLesson(schoolA, teacherA.id, assignmentA, bookA, 'B', 'Lesson protected by whiteboard');
+    await pool.query(
+      "INSERT INTO whiteboard_pages(session_id,page_number,elements) VALUES($1,1,$2::jsonb)",
+      [lessonWithWhiteboard, JSON.stringify([{ type: 'text', text: 'Keep this whiteboard content' }])]
+    );
     await pool.query("INSERT INTO teacher_assignment_grades(assignment_id,grade,section,book_id,status,academic_year) VALUES($1,'Grade 6','A',$2,'active','2026-2027')", [assignmentA, bookA]);
     const oldYearLesson = (await pool.query("INSERT INTO teacher_lesson_sessions(school_id,teacher_id,assignment_id,grade,section,book_id,title,lesson_title,status,lesson_content,academic_year) VALUES($1,$2,$3,'Grade 6','A',$4,'Old year lesson','Old year lesson','published','This belongs to the previous academic year','2026-2027') RETURNING id", [schoolA, teacherA.id, assignmentA, bookA])).rows[0].id;
     const oldYearConversation = (await pool.query(
@@ -1370,8 +1380,21 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     assert.equal(retirementPreviewBeforeExecute.status, 200);
     assert.ok(retirementPreviewBeforeExecute.data.counts.removable_homework >= 1,
       'preview identifies homework without submissions as removable');
-    assert.ok(retirementPreviewBeforeExecute.data.counts.removable_lessons >= 1,
-      'preview identifies lessons without conversations or submitted homework as removable');
+    const expectedRemovableLessons = await pool.query(
+      `SELECT COUNT(*)::int AS count FROM teacher_lesson_sessions ls
+       WHERE ls.school_id=$1
+       AND NOT EXISTS(SELECT 1 FROM lesson_conversations c WHERE c.lesson_id=ls.id)
+       AND NOT EXISTS(SELECT 1 FROM lesson_homework h JOIN homework_submissions hs ON hs.homework_id=h.id WHERE h.lesson_id=ls.id)
+       AND NOT EXISTS(SELECT 1 FROM teacher_lesson_notes n WHERE n.session_id=ls.id)
+       AND NOT EXISTS(SELECT 1 FROM whiteboard_pages wp WHERE wp.session_id=ls.id)`,
+      [schoolA]
+    );
+    assert.equal(retirementPreviewBeforeExecute.data.counts.removable_lessons, expectedRemovableLessons.rows[0].count,
+      'preview excludes lessons with teacher notes or whiteboard pages from removable lessons');
+    assert.ok(retirementPreviewBeforeExecute.data.counts.lesson_notes >= 1,
+      'preview inventories teacher lesson notes');
+    assert.ok(retirementPreviewBeforeExecute.data.counts.whiteboard_pages >= 1,
+      'preview inventories whiteboard pages');
     const unauthorizedRetirementExecute = await request('/api/schools/' + schoolA + '/retirement-execute', schoolAdminA, 'POST', {
       fingerprint: retirementPreviewBeforeExecute.data.fingerprint,
       confirm_school_name: retirementPreviewBeforeExecute.data.name
@@ -1434,6 +1457,25 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
       'retirement retains assessment results');
     assert.ok(retirementExecute.data.retained.assessment_audience_retained >= 1,
       'retirement retains frozen assessment audience history');
+    assert.ok(retirementExecute.data.retained.lesson_notes_retained >= 1,
+      'retirement reports retained teacher lesson notes');
+    assert.ok(retirementExecute.data.retained.whiteboard_pages_retained >= 1,
+      'retirement reports retained whiteboard pages');
+    const protectedLessonRows = await pool.query(
+      `SELECT ls.id,COUNT(DISTINCT n.id)::int AS note_count,COUNT(DISTINCT wp.id)::int AS page_count
+       FROM teacher_lesson_sessions ls
+       LEFT JOIN teacher_lesson_notes n ON n.session_id=ls.id
+       LEFT JOIN whiteboard_pages wp ON wp.session_id=ls.id
+       WHERE ls.id=ANY($1::uuid[])
+       GROUP BY ls.id`,
+      [[lessonWithNote, lessonWithWhiteboard]]
+    );
+    assert.equal(protectedLessonRows.rowCount, 2,
+      'retirement preserves both lesson sessions that contain protected lesson content');
+    assert.equal(protectedLessonRows.rows.find(x => x.id === lessonWithNote)?.note_count, 1,
+      'retirement preserves the teacher note and its lesson session');
+    assert.equal(protectedLessonRows.rows.find(x => x.id === lessonWithWhiteboard)?.page_count, 1,
+      'retirement preserves the whiteboard page and its lesson session');
     const schoolAAfterRetirement = await pool.query(
       'SELECT s.status,(SELECT COUNT(*)::int FROM users u WHERE u.school_id=s.id) AS accounts,(SELECT COUNT(*)::int FROM users u WHERE u.school_id=s.id AND u.is_active=true) AS active_accounts FROM schools s WHERE s.id=$1',
       [schoolA]
