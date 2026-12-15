@@ -24,20 +24,9 @@ CREATE TABLE IF NOT EXISTS assessment_audience (
 CREATE INDEX IF NOT EXISTS idx_assessment_audience_student_year
  ON assessment_audience(school_id,student_id,academic_year);
 
--- Snapshot students currently enrolled in the exact assessment class.
-INSERT INTO assessment_audience(
- assessment_id,school_id,academic_year,student_id,grade_snapshot,
- grade_level_id_snapshot,section_snapshot,stage_name_snapshot,enrollment_status_snapshot
-)
-SELECT a.id,a.school_id,a.academic_year,en.student_id,en.grade,en.grade_level_id,
- en.section,en.stage_name,en.status
-FROM assessments a
-JOIN enrollments en ON en.school_id=a.school_id AND en.academic_year=a.academic_year
- AND en.grade=a.grade AND (a.grade_level_id IS NULL OR en.grade_level_id=a.grade_level_id)
- AND en.section IS NOT DISTINCT FROM a.section AND en.status IN ('active','completed')
-JOIN users u ON u.id=en.student_id AND u.school_id=en.school_id AND u.role='student'
-WHERE a.status IN ('published','closed','archived')
-ON CONFLICT(assessment_id,student_id) DO NOTHING;
+-- Historical backfill is deliberately limited to students with a recorded
+-- result or attempt below. Current enrollment alone is not evidence that a
+-- student belonged to a previously published assessment audience.
 
 -- Preserve former students represented by historical results, even if their
 -- current enrollment has changed or no longer exists.
