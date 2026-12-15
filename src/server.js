@@ -170,7 +170,6 @@ const schoolRetirementSnapshotQueries = [
  ['assessment_results', 'SELECT to_jsonb(t) AS row_json FROM assessment_results t WHERE t.school_id=$1'],
  ['assessment_email_releases', 'SELECT to_jsonb(t) AS row_json FROM assessment_email_releases t WHERE t.school_id=$1'],
  ['assessment_email_delivery_logs', 'SELECT to_jsonb(t) AS row_json FROM assessment_email_delivery_logs t WHERE t.school_id=$1'],
- ['assessment_audience', 'SELECT to_jsonb(t) AS row_json FROM assessment_audience t WHERE t.school_id=$1']
 ];
 async function getSchoolRetirementInventory(client,schoolId){
  const result=await client.query(`SELECT s.id AS school_id,s.name,s.status,
@@ -299,7 +298,6 @@ app.post('/api/schools/:id/retirement-execute',auth,allow('super_admin'),async(r
    (SELECT COUNT(*)::int FROM assessments WHERE school_id=$1) AS assessments_retained,
    (SELECT COUNT(*)::int FROM assessment_attempts WHERE school_id=$1) AS attempts_retained,
    (SELECT COUNT(*)::int FROM assessment_results WHERE school_id=$1) AS results_retained,
-   (SELECT COUNT(*)::int FROM assessment_audience WHERE school_id=$1) AS assessment_audience_retained`,[school.id]);
   await client.query('COMMIT');
   res.json({school_id:school.id,name:school.name,status:'suspended',removed,retained:retained.rows[0],school_and_accounts_preserved:true,production_action_requires_separate_explicit_confirmation:true});
  }catch(error){
