@@ -879,12 +879,12 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     const lessonA = await addLesson(schoolA, teacherA.id, assignmentA, bookA, 'A', 'Section A lesson');
     const lessonB = await addLesson(schoolA, teacherA.id, assignmentA, bookA, 'B', 'Section B lesson');
     const lessonC = await addLesson(schoolB, teacherB.id, assignmentB, bookB, 'A', 'School B lesson');
-    const lessonWithNote = await addLesson(schoolA, teacherA.id, assignmentA, bookA, 'A', 'Lesson protected by teacher note');
+    const lessonWithNote = await addLesson(schoolA, teacherA.id, assignmentA, bookA, 'C', 'Lesson protected by teacher note');
     await pool.query(
       "INSERT INTO teacher_lesson_notes(session_id,teacher_id,visibility,content) VALUES($1,$2,'private','Keep this teacher note')",
       [lessonWithNote, teacherA.id]
     );
-    const lessonWithWhiteboard = await addLesson(schoolA, teacherA.id, assignmentA, bookA, 'B', 'Lesson protected by whiteboard');
+    const lessonWithWhiteboard = await addLesson(schoolA, teacherA.id, assignmentA, bookA, 'D', 'Lesson protected by whiteboard');
     await pool.query(
       "INSERT INTO whiteboard_pages(session_id,page_number,elements) VALUES($1,1,$2::jsonb)",
       [lessonWithWhiteboard, JSON.stringify([{ type: 'text', text: 'Keep this whiteboard content' }])]
