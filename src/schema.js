@@ -694,6 +694,22 @@ WHERE a.grade_level_id IS NULL AND ag.assignment_id=a.assignment_id AND ag.book_
 -- Dynamic compatibility view: no audience snapshots are stored. Current active
 -- enrollments determine access; students with existing historical results or
 -- attempts remain visible to school reports without becoming eligible for new attempts.
+-- Remove only the obsolete audience snapshot storage and publication lock.
+-- Assessment rows, questions, attempts, answers and results are not touched.
+DROP TRIGGER IF EXISTS trg_snapshot_assessment_audience ON assessments;
+DROP FUNCTION IF EXISTS snapshot_assessment_audience();
+ALTER TABLE assessments DROP COLUMN IF EXISTS audience_locked_at;
+DO $remove_assessment_audience_storage$
+DECLARE object_kind "char";
+BEGIN
+ SELECT relkind INTO object_kind FROM pg_class
+  WHERE oid=to_regclass('public.assessment_audience');
+ IF object_kind IN ('r','p') THEN
+  DROP TABLE public.assessment_audience;
+ END IF;
+END
+$remove_assessment_audience_storage$;
+
 CREATE OR REPLACE VIEW assessment_audience AS
 SELECT a.id AS assessment_id,a.school_id,a.academic_year,en.student_id,
  a.grade AS grade_snapshot,a.grade_level_id AS grade_level_id_snapshot,
