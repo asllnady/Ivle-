@@ -1,4 +1,18 @@
 import pg from 'pg';
+
+ await client.query(`INSERT INTO assessments(
+  id,school_id,academic_year,teacher_id,assignment_id,book_id,grade,section,
+  assessment_type,title,status
+ ) VALUES($1,$2,'2026-2027',$3,$4,$5,'Grade 1','A','monthly','Dynamic roster rehearsal','published')`,
+ [id.assessment,id.school,id.teacher,id.assignment,id.book]);
+ await client.query(`INSERT INTO assessment_attempts(
+  id,assessment_id,school_id,academic_year,student_id,attempt_number,status,submitted_at
+ ) VALUES($1,$2,$3,'2026-2027',$4,1,'submitted',now())`,
+ [id.formerAttempt,id.assessment,id.school,id.formerAttemptStudent]);
+ await client.query(`INSERT INTO assessment_results(
+  assessment_id,school_id,academic_year,student_id,result_source,score,max_score,recorded_by
+ ) VALUES($1,$2,'2026-2027',$3,'paper',8,10,$4)`,
+ [id.assessment,id.school,id.formerResultStudent,id.teacher]);
 import { readFile } from 'node:fs/promises';
 import { schema } from '../src/schema.js';
 
@@ -57,6 +71,22 @@ try {
  await client.query('BEGIN');
  await client.query(schema);
  await client.query('COMMIT');
+ const dynamicRoster=await client.query(
+  'SELECT student_id FROM assessment_audience WHERE assessment_id=$1 ORDER BY student_id',[id.assessment]
+ );
+ if(dynamicRoster.rowCount!==3) throw new Error('Dynamic view did not include the active enrollee and students with historical results/attempts: '+JSON.stringify(dynamicRoster.rows));
+ const historyBefore=await client.query(
+  'SELECT (SELECT count(*)::int FROM assessment_results WHERE assessment_id=$1) AS results,(SELECT count(*)::int FROM assessment_attempts WHERE assessment_id=$1) AS attempts',[id.assessment]
+ );
+ await client.query("UPDATE enrollments SET status='completed' WHERE school_id=$1 AND student_id=$2 AND academic_year='2026-2027'",[id.school,id.student]);
+ const afterEnrollmentChange=await client.query(
+  'SELECT count(*)::int AS count FROM assessment_audience WHERE assessment_id=$1 AND student_id=$2',[id.assessment,id.student]
+ );
+ const historyAfter=await client.query(
+  'SELECT (SELECT count(*)::int FROM assessment_results WHERE assessment_id=$1) AS results,(SELECT count(*)::int FROM assessment_attempts WHERE assessment_id=$1) AS attempts',[id.assessment]
+ );
+ if(afterEnrollmentChange.rows[0]?.count!==0 || historyAfter.rows[0]?.results!==historyBefore.rows[0]?.results || historyAfter.rows[0]?.attempts!==historyBefore.rows[0]?.attempts)
+  throw new Error('Changing current enrollment either retained an ineligible student or altered historical results/attempts.');
  const check=await client.query(`SELECT b.school_id,
  (SELECT count(*)::int FROM units WHERE book_id=b.id) units,
  (SELECT count(*)::int FROM lessons_chunks WHERE book_id=b.id) lessons,
