@@ -794,4 +794,42 @@ CREATE TRIGGER trg_validate_assignment_grade_level_scope
  BEFORE INSERT OR UPDATE OF assignment_id,grade_level_id,book_id,grade
  ON teacher_assignment_grades FOR EACH ROW
  EXECUTE FUNCTION validate_assignment_grade_level_scope();
+
+-- School-owned academic terms. Terms are manually managed and closed by the school.
+CREATE TABLE IF NOT EXISTS school_academic_terms (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+ school_id uuid NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+ academic_year text NOT NULL,
+ name text NOT NULL CHECK(length(trim(name)) BETWEEN 1 AND 80),
+ term_order integer NOT NULL DEFAULT 1 CHECK(term_order BETWEEN 1 AND 20),
+ status text NOT NULL DEFAULT 'open' CHECK(status IN ('open','closed')),
+ created_by uuid REFERENCES users(id) ON DELETE SET NULL,
+ closed_by uuid REFERENCES users(id) ON DELETE SET NULL,
+ closed_at timestamptz,
+ created_at timestamptz NOT NULL DEFAULT now(),
+ updated_at timestamptz NOT NULL DEFAULT now(),
+ UNIQUE(school_id,academic_year,name),
+ UNIQUE(id,school_id,academic_year),
+ CHECK((status='open' AND closed_at IS NULL) OR (status='closed' AND closed_at IS NOT NULL))
+);
+CREATE INDEX IF NOT EXISTS idx_school_academic_terms_scope
+ ON school_academic_terms(school_id,academic_year,status,term_order);
+
+ALTER TABLE teacher_lesson_sessions ADD COLUMN IF NOT EXISTS academic_term_id uuid;
+ALTER TABLE assessments ADD COLUMN IF NOT EXISTS academic_term_id uuid;
+DO $academic_term_links$
+BEGIN
+ IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='fk_teacher_lesson_term_scope' AND conrelid='teacher_lesson_sessions'::regclass) THEN
+  ALTER TABLE teacher_lesson_sessions ADD CONSTRAINT fk_teacher_lesson_term_scope
+   FOREIGN KEY(academic_term_id,school_id,academic_year)
+   REFERENCES school_academic_terms(id,school_id,academic_year) ON DELETE RESTRICT;
+ END IF;
+ IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='fk_assessment_term_scope' AND conrelid='assessments'::regclass) THEN
+  ALTER TABLE assessments ADD CONSTRAINT fk_assessment_term_scope
+   FOREIGN KEY(academic_term_id,school_id,academic_year)
+   REFERENCES school_academic_terms(id,school_id,academic_year) ON DELETE RESTRICT;
+ END IF;
+END $academic_term_links$;
+CREATE INDEX IF NOT EXISTS idx_teacher_lessons_term ON teacher_lesson_sessions(school_id,academic_year,academic_term_id);
+CREATE INDEX IF NOT EXISTS idx_assessments_term ON assessments(school_id,academic_year,academic_term_id);
 `;
