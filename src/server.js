@@ -5,7 +5,7 @@ import helmet from 'helmet';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import pg from 'pg';
-import { randomInt, randomUUID } from 'node:crypto';
+import { createHash, randomInt, randomUUID } from 'node:crypto';
 const {Pool}=pg;
 const app=express(); app.use(helmet({contentSecurityPolicy:false})); app.use(cors()); app.use(express.json({limit:'8mb'}));
 const pool=new Pool({connectionString:process.env.DATABASE_URL,ssl:process.env.DATABASE_URL?.includes('localhost')?false:{rejectUnauthorized:true}});
@@ -42,7 +42,7 @@ app.get('/api/admin/assessments',auth,allow('school_admin'),async(req,res)=>{
  const current=await q('SELECT academic_year FROM school_academic_year_settings WHERE school_id=$1',[req.user.school_id]);
  const selectedYear=year||current.rows[0]?.academic_year||'2026-2027';
  const rows=await q(`SELECT a.id,a.academic_year,a.assessment_type,a.period_label,a.term,a.title,a.grade,a.section,a.max_score,a.delivery_mode,a.status,a.created_at,b.title AS book_title,u.full_name AS teacher_name,
- (SELECT count(*)::int FROM enrollments en JOIN users su ON su.id=en.student_id AND su.school_id=en.school_id AND su.role='student' AND su.is_active=true WHERE en.school_id=a.school_id AND en.academic_year=a.academic_year AND en.grade=a.grade AND (a.grade_level_id IS NULL OR en.grade_level_id=a.grade_level_id) AND en.section IS NOT DISTINCT FROM a.section) AS student_count,
+ (SELECT count(*)::int FROM assessment_audience aa WHERE aa.assessment_id=a.id AND aa.school_id=a.school_id AND aa.academic_year=a.academic_year) AS student_count,
  (SELECT count(*)::int FROM assessment_results z WHERE z.assessment_id=a.id AND z.school_id=a.school_id AND z.academic_year=a.academic_year) AS result_count,
  (SELECT count(*)::int FROM assessment_attempts t WHERE t.assessment_id=a.id AND t.school_id=a.school_id AND t.academic_year=a.academic_year) AS attempt_count,
  COALESCE(er.approved,false) AS email_release_approved,er.approved_at AS email_release_approved_at
@@ -71,9 +71,9 @@ app.get('/api/admin/export/students.xlsx',auth,allow('school_admin'),async(req,r
  if(year&&!/^\d{4}-\d{4}$/.test(year))return res.status(400).json({error:'invalid_academic_year'});
  const current=await q('SELECT academic_year FROM school_academic_year_settings WHERE school_id=$1',[req.user.school_id]);
  const selectedYear=year||current.rows[0]?.academic_year||'2026-2027',filters=[req.user.school_id,selectedYear,grade,section];
- const students=await q("SELECT u.full_name,u.login_id,COALESCE(en.stage_name,'') AS stage_name,en.grade,COALESCE(en.section,'') AS section,en.academic_year,en.status FROM enrollments en JOIN users u ON u.id=en.student_id AND u.school_id=en.school_id AND u.role='student' WHERE en.school_id=$1 AND en.academic_year=$2 AND en.status IN ('active','completed') AND ($3='' OR en.grade=$3) AND ($4='' OR COALESCE(en.section,'')=$4) ORDER BY en.grade,en.section,u.full_name",filters);
- const grades=await q("SELECT u.full_name,u.login_id,COALESCE(en.stage_name,'') AS stage_name,en.grade,COALESCE(en.section,'') AS section,b.subject,b.title AS book_title,COUNT(a.id) FILTER(WHERE a.assessment_type='monthly')::int AS monthly_count,COUNT(z.id) FILTER(WHERE a.assessment_type='monthly')::int AS monthly_recorded,COALESCE(SUM(z.score) FILTER(WHERE a.assessment_type='monthly'),0)::numeric AS monthly_score,COALESCE(SUM(z.max_score) FILTER(WHERE a.assessment_type='monthly'),0)::numeric AS monthly_max,COUNT(a.id) FILTER(WHERE a.assessment_type='midterm')::int AS midterm_count,COUNT(z.id) FILTER(WHERE a.assessment_type='midterm')::int AS midterm_recorded,COALESCE(SUM(z.score) FILTER(WHERE a.assessment_type='midterm'),0)::numeric AS midterm_score,COALESCE(SUM(z.max_score) FILTER(WHERE a.assessment_type='midterm'),0)::numeric AS midterm_max,COUNT(a.id) FILTER(WHERE a.assessment_type='final')::int AS final_count,COUNT(z.id) FILTER(WHERE a.assessment_type='final')::int AS final_recorded,COALESCE(SUM(z.score) FILTER(WHERE a.assessment_type='final'),0)::numeric AS final_score,COALESCE(SUM(z.max_score) FILTER(WHERE a.assessment_type='final'),0)::numeric AS final_max FROM enrollments en JOIN users u ON u.id=en.student_id AND u.school_id=en.school_id AND u.role='student' JOIN assessments a ON a.school_id=en.school_id AND a.academic_year=en.academic_year AND a.grade=en.grade AND (a.grade_level_id IS NULL OR a.grade_level_id=en.grade_level_id) AND a.section IS NOT DISTINCT FROM en.section AND a.status IN ('published','closed','archived') JOIN books b ON b.id=a.book_id AND b.school_id=a.school_id LEFT JOIN assessment_results z ON z.assessment_id=a.id AND z.student_id=en.student_id AND z.school_id=en.school_id AND z.academic_year=en.academic_year AND z.teacher_approved=true WHERE en.school_id=$1 AND en.academic_year=$2 AND en.status IN ('active','completed') AND ($3='' OR en.grade=$3) AND ($4='' OR COALESCE(en.section,'')=$4) GROUP BY u.full_name,u.login_id,en.stage_name,en.grade,en.section,b.subject,b.title ORDER BY en.grade,en.section,u.full_name,b.subject,b.title",filters);
- const details=await q("SELECT u.full_name,u.login_id,COALESCE(en.stage_name,'') AS stage_name,en.grade,COALESCE(en.section,'') AS section,b.subject,a.title AS assessment_title,CASE a.assessment_type WHEN 'monthly' THEN 'شهري' WHEN 'midterm' THEN 'نصفي' WHEN 'final' THEN 'نهاية العام' END AS assessment_type,a.period_label,a.term,a.max_score,z.score,CASE WHEN z.id IS NULL THEN 'غير مسجلة' WHEN z.teacher_approved THEN 'معتمدة' ELSE 'بانتظار اعتماد المعلم' END AS result_status,CASE z.result_source WHEN 'online' THEN 'إلكتروني' WHEN 'paper' THEN 'ورقي' ELSE '' END AS result_source,z.recorded_at,COALESCE(z.feedback,'') AS feedback FROM enrollments en JOIN users u ON u.id=en.student_id AND u.school_id=en.school_id AND u.role='student' JOIN assessments a ON a.school_id=en.school_id AND a.academic_year=en.academic_year AND a.grade=en.grade AND (a.grade_level_id IS NULL OR a.grade_level_id=en.grade_level_id) AND a.section IS NOT DISTINCT FROM en.section AND a.status IN ('published','closed','archived') JOIN books b ON b.id=a.book_id AND b.school_id=a.school_id LEFT JOIN assessment_results z ON z.assessment_id=a.id AND z.student_id=en.student_id AND z.school_id=en.school_id AND z.academic_year=en.academic_year WHERE en.school_id=$1 AND en.academic_year=$2 AND en.status IN ('active','completed') AND ($3='' OR en.grade=$3) AND ($4='' OR COALESCE(en.section,'')=$4) ORDER BY en.grade,en.section,u.full_name,b.subject,a.assessment_type,a.created_at",filters);
+ const students=await q("WITH current_enrollments AS (SELECT en.student_id,COALESCE(en.stage_name,'') AS stage_name,en.grade,COALESCE(en.section,'') AS section,en.academic_year,en.status FROM enrollments en WHERE en.school_id=$1 AND en.academic_year=$2 AND en.status IN ('active','completed')), latest_audience_classes AS (SELECT DISTINCT ON (aa.student_id) aa.student_id,COALESCE(aa.stage_name_snapshot,'') AS stage_name,aa.grade_snapshot AS grade,COALESCE(aa.section_snapshot,'') AS section,aa.academic_year,aa.enrollment_status_snapshot AS status FROM assessment_audience aa JOIN assessments a ON a.id=aa.assessment_id AND a.school_id=aa.school_id AND a.academic_year=aa.academic_year WHERE aa.school_id=$1 AND aa.academic_year=$2 ORDER BY aa.student_id,aa.included_at DESC,a.created_at DESC,aa.assessment_id DESC), roster AS (SELECT student_id,stage_name,grade,section,academic_year,status FROM current_enrollments UNION ALL SELECT ac.student_id,ac.stage_name,ac.grade,ac.section,ac.academic_year,ac.status FROM latest_audience_classes ac WHERE NOT EXISTS (SELECT 1 FROM current_enrollments ce WHERE ce.student_id=ac.student_id)) SELECT u.full_name,u.login_id,r.stage_name,r.grade,r.section,r.academic_year,r.status FROM roster r JOIN users u ON u.id=r.student_id AND u.school_id=$1 AND u.role='student' WHERE ($3='' OR r.grade=$3) AND ($4='' OR r.section=$4) ORDER BY r.grade,r.section,u.full_name",filters);
+ const grades=await q("SELECT u.full_name,u.login_id,COALESCE(aa.stage_name_snapshot,'') AS stage_name,aa.grade_snapshot AS grade,COALESCE(aa.section_snapshot,'') AS section,b.subject,b.title AS book_title,COUNT(a.id) FILTER(WHERE a.assessment_type='monthly')::int AS monthly_count,COUNT(z.id) FILTER(WHERE a.assessment_type='monthly')::int AS monthly_recorded,COALESCE(SUM(z.score) FILTER(WHERE a.assessment_type='monthly'),0)::numeric AS monthly_score,COALESCE(SUM(z.max_score) FILTER(WHERE a.assessment_type='monthly'),0)::numeric AS monthly_max,COUNT(a.id) FILTER(WHERE a.assessment_type='midterm')::int AS midterm_count,COUNT(z.id) FILTER(WHERE a.assessment_type='midterm')::int AS midterm_recorded,COALESCE(SUM(z.score) FILTER(WHERE a.assessment_type='midterm'),0)::numeric AS midterm_score,COALESCE(SUM(z.max_score) FILTER(WHERE a.assessment_type='midterm'),0)::numeric AS midterm_max,COUNT(a.id) FILTER(WHERE a.assessment_type='final')::int AS final_count,COUNT(z.id) FILTER(WHERE a.assessment_type='final')::int AS final_recorded,COALESCE(SUM(z.score) FILTER(WHERE a.assessment_type='final'),0)::numeric AS final_score,COALESCE(SUM(z.max_score) FILTER(WHERE a.assessment_type='final'),0)::numeric AS final_max FROM assessment_audience aa JOIN users u ON u.id=aa.student_id AND u.school_id=aa.school_id AND u.role='student' JOIN assessments a ON a.id=aa.assessment_id AND a.school_id=aa.school_id AND a.academic_year=aa.academic_year AND a.status IN ('published','closed','archived') JOIN books b ON b.id=a.book_id AND b.school_id=a.school_id LEFT JOIN assessment_results z ON z.assessment_id=a.id AND z.student_id=aa.student_id AND z.school_id=aa.school_id AND z.academic_year=aa.academic_year AND z.teacher_approved=true WHERE aa.school_id=$1 AND aa.academic_year=$2 AND ($3='' OR aa.grade_snapshot=$3) AND ($4='' OR COALESCE(aa.section_snapshot,'')=$4) GROUP BY u.full_name,u.login_id,aa.stage_name_snapshot,aa.grade_snapshot,aa.section_snapshot,b.subject,b.title ORDER BY aa.grade_snapshot,aa.section_snapshot,u.full_name,b.subject,b.title",filters);
+ const details=await q("SELECT u.full_name,u.login_id,COALESCE(aa.stage_name_snapshot,'') AS stage_name,aa.grade_snapshot AS grade,COALESCE(aa.section_snapshot,'') AS section,b.subject,a.title AS assessment_title,CASE a.assessment_type WHEN 'monthly' THEN 'شهري' WHEN 'midterm' THEN 'نصفي' WHEN 'final' THEN 'نهاية العام' END AS assessment_type,a.period_label,a.term,a.max_score,z.score,CASE WHEN z.id IS NULL THEN 'غير مسجلة' WHEN z.teacher_approved THEN 'معتمدة' ELSE 'بانتظار اعتماد المعلم' END AS result_status,CASE z.result_source WHEN 'online' THEN 'إلكتروني' WHEN 'paper' THEN 'ورقي' ELSE '' END AS result_source,z.recorded_at,COALESCE(z.feedback,'') AS feedback FROM assessment_audience aa JOIN users u ON u.id=aa.student_id AND u.school_id=aa.school_id AND u.role='student' JOIN assessments a ON a.id=aa.assessment_id AND a.school_id=aa.school_id AND a.academic_year=aa.academic_year AND a.status IN ('published','closed','archived') JOIN books b ON b.id=a.book_id AND b.school_id=a.school_id LEFT JOIN assessment_results z ON z.assessment_id=a.id AND z.student_id=aa.student_id AND z.school_id=aa.school_id AND z.academic_year=aa.academic_year WHERE aa.school_id=$1 AND aa.academic_year=$2 AND ($3='' OR aa.grade_snapshot=$3) AND ($4='' OR COALESCE(aa.section_snapshot,'')=$4) ORDER BY aa.grade_snapshot,aa.section_snapshot,u.full_name,b.subject,a.assessment_type,a.created_at",filters);
  const num=v=>v===null||v===undefined||v===''?null:Number(v);
  const sheets=[
   {name:'بيانات الطلاب',headers:['اسم الطالب','رقم القيد','المرحلة','الصف','الشعبة','السنة الدراسية','حالة التسجيل'],rows:students.rows.map(x=>[x.full_name,x.login_id,x.stage_name,x.grade,x.section,x.academic_year,x.status==='active'?'نشط':'مكتمل'])},
@@ -92,7 +92,7 @@ app.get('/api/admin/annual-grade-report',auth,allow('school_admin'),async(req,re
  if(year&&!/^\d{4}-\d{4}$/.test(year))return res.status(400).json({error:'invalid_academic_year'});
  const current=await q('SELECT academic_year FROM school_academic_year_settings WHERE school_id=$1',[req.user.school_id]);
  const selectedYear=year||current.rows[0]?.academic_year||'2026-2027';
- const rows=await q(`SELECT en.student_id,u.full_name,COALESCE(en.stage_name,'') AS stage_name,en.grade,en.grade_level_id,en.section,b.id AS book_id,b.title AS book_title,
+ const rows=await q(`SELECT aa.student_id,u.full_name,COALESCE(aa.stage_name_snapshot,'') AS stage_name,aa.grade_snapshot AS grade,aa.grade_level_id_snapshot AS grade_level_id,aa.section_snapshot AS section,b.id AS book_id,b.title AS book_title,
  COUNT(a.id) FILTER(WHERE a.assessment_type='monthly')::int AS monthly_exam_count,
  COUNT(z.id) FILTER(WHERE a.assessment_type='monthly')::int AS monthly_recorded_count,
  COALESCE(SUM(z.score) FILTER(WHERE a.assessment_type='monthly'),0) AS monthly_score,
@@ -106,15 +106,15 @@ app.get('/api/admin/annual-grade-report',auth,allow('school_admin'),async(req,re
  COALESCE(SUM(z.score) FILTER(WHERE a.assessment_type='final'),0) AS final_score,
  COALESCE(SUM(z.max_score) FILTER(WHERE a.assessment_type='final'),0) AS final_max_score,
  CASE WHEN COUNT(a.id)>0 AND COUNT(a.id)=COUNT(z.id) THEN 'complete' ELSE 'incomplete' END AS result_status
- FROM enrollments en
- JOIN users u ON u.id=en.student_id AND u.school_id=en.school_id AND u.role='student'
- JOIN assessments a ON a.school_id=en.school_id AND a.academic_year=en.academic_year AND a.grade=en.grade AND (a.grade_level_id IS NULL OR a.grade_level_id=en.grade_level_id) AND a.section IS NOT DISTINCT FROM en.section AND a.status IN ('published','closed','archived')
+ FROM assessment_audience aa
+ JOIN users u ON u.id=aa.student_id AND u.school_id=aa.school_id AND u.role='student'
+ JOIN assessments a ON a.id=aa.assessment_id AND a.school_id=aa.school_id AND a.academic_year=aa.academic_year AND a.status IN ('published','closed','archived')
  JOIN books b ON b.id=a.book_id AND b.school_id=a.school_id
- LEFT JOIN assessment_results z ON z.assessment_id=a.id AND z.student_id=en.student_id AND z.school_id=en.school_id AND z.academic_year=en.academic_year AND z.teacher_approved=true
- WHERE en.school_id=$1 AND en.academic_year=$2 AND en.status IN ('active','completed')
- AND ($3='' OR en.grade=$3) AND ($4='' OR COALESCE(en.section,'')=$4)
- GROUP BY en.student_id,u.full_name,en.stage_name,en.grade,en.grade_level_id,en.section,b.id,b.title
- ORDER BY en.grade,en.section,u.full_name,b.title`,[req.user.school_id,selectedYear,grade,section]);
+ LEFT JOIN assessment_results z ON z.assessment_id=a.id AND z.student_id=aa.student_id AND z.school_id=aa.school_id AND z.academic_year=aa.academic_year AND z.teacher_approved=true
+ WHERE aa.school_id=$1 AND aa.academic_year=$2
+ AND ($3='' OR aa.grade_snapshot=$3) AND ($4='' OR COALESCE(aa.section_snapshot,'')=$4)
+ GROUP BY aa.student_id,u.full_name,aa.stage_name_snapshot,aa.grade_snapshot,aa.grade_level_id_snapshot,aa.section_snapshot,b.id,b.title
+ ORDER BY aa.grade_snapshot,aa.section_snapshot,u.full_name,b.title`,[req.user.school_id,selectedYear,grade,section]);
  res.json({academic_year:selectedYear,rows:rows.rows});
 });
 app.get('/api/admin/assessments/:id/report',auth,allow('school_admin'),async(req,res)=>{
@@ -122,11 +122,11 @@ app.get('/api/admin/assessments/:id/report',auth,allow('school_admin'),async(req
  FROM assessments a JOIN books b ON b.id=a.book_id AND b.school_id=a.school_id LEFT JOIN school_grade_levels g ON g.id=a.grade_level_id AND g.school_id=a.school_id LEFT JOIN school_academic_stages st ON st.id=g.stage_id AND st.school_id=g.school_id JOIN users u ON u.id=a.teacher_id AND u.school_id=a.school_id
  WHERE a.id=$1 AND a.school_id=$2`,[req.params.id,req.user.school_id]);
  if(!a.rowCount)return res.status(404).json({error:'assessment_not_found'});
- const students=await q(`SELECT u.id AS student_id,u.full_name,en.stage_name,en.grade,en.section,z.score,z.max_score,z.result_source,z.feedback,z.recorded_at
- FROM enrollments en JOIN users u ON u.id=en.student_id AND u.school_id=en.school_id AND u.role='student'
- LEFT JOIN assessment_results z ON z.assessment_id=$1 AND z.student_id=u.id AND z.school_id=en.school_id AND z.academic_year=en.academic_year
- WHERE en.school_id=$2 AND en.academic_year=$3 AND en.grade=$4 AND ($6::uuid IS NULL OR en.grade_level_id=$6) AND en.section IS NOT DISTINCT FROM $5
- ORDER BY u.full_name`,[req.params.id,req.user.school_id,a.rows[0].academic_year,a.rows[0].grade,a.rows[0].section,a.rows[0].grade_level_id||null]);
+ const students=await q(`SELECT u.id AS student_id,u.full_name,aa.stage_name_snapshot AS stage_name,aa.grade_snapshot AS grade,aa.section_snapshot AS section,z.score,z.max_score,z.result_source,z.feedback,z.recorded_at
+ FROM assessment_audience aa JOIN users u ON u.id=aa.student_id AND u.school_id=aa.school_id AND u.role='student'
+ LEFT JOIN assessment_results z ON z.assessment_id=aa.assessment_id AND z.student_id=u.id AND z.school_id=aa.school_id AND z.academic_year=aa.academic_year
+ WHERE aa.assessment_id=$1 AND aa.school_id=$2 AND aa.academic_year=$3
+ ORDER BY u.full_name`,[req.params.id,req.user.school_id,a.rows[0].academic_year]);
  res.json({assessment:a.rows[0],students:students.rows});
 });
 async function init(){if(!process.env.DATABASE_URL||!process.env.JWT_SECRET)throw new Error('DATABASE_URL and JWT_SECRET are required');const schemaState=await q("SELECT to_regclass('public.users') AS users_table,to_regclass('public.assessments') AS assessments_table");if(!schemaState.rows[0]?.users_table||!schemaState.rows[0]?.assessments_table)throw new Error('Database schema is not initialized. Run npm run db:migrate before starting the server.');if(process.env.INITIAL_ADMIN_ID&&process.env.INITIAL_ADMIN_PIN){const x=await q('SELECT id FROM users WHERE login_id=$1',[process.env.INITIAL_ADMIN_ID]);if(!x.rowCount){const hash=await bcrypt.hash(process.env.INITIAL_ADMIN_PIN,12);await q("INSERT INTO users(full_name,login_id,password_hash,role,school_id,must_change_password) VALUES('مدير التطبيق',$1,$2,'super_admin',NULL,true)",[process.env.INITIAL_ADMIN_ID,hash]);}}}
@@ -138,13 +138,190 @@ app.post('/api/auth/change-password',auth,async(req,res)=>{const {password}=req.
 app.get('/api/me',auth,async(req,res)=>{const r=await q('SELECT id,full_name,login_id,role,school_id,grade,section,must_change_password FROM users WHERE id=$1',[req.user.sub]);res.json(r.rows[0]||{})});
 app.get('/api/schools',auth,allow('super_admin'),async(_req,res)=>{const r=await q(`SELECT s.id,s.name,s.school_type,s.status,s.created_at,COUNT(DISTINCT u.id) FILTER(WHERE u.role='school_admin') AS admins,COUNT(DISTINCT u.id) FILTER(WHERE u.role='teacher') AS teachers,COUNT(DISTINCT u.id) FILTER(WHERE u.role='student') AS students FROM schools s LEFT JOIN users u ON u.school_id=s.id GROUP BY s.id ORDER BY s.created_at DESC`);res.json(r.rows)});
 app.patch('/api/schools/:id/status',auth,allow('super_admin'),async(req,res)=>{const {status}=req.body||{};if(!['active','suspended'].includes(status))return res.status(400).json({error:'invalid_school_status'});const r=await q('UPDATE schools SET status=$1 WHERE id=$2 RETURNING id,name,status',[status,req.params.id]);if(!r.rowCount)return res.status(404).json({error:'school_not_found'});res.json(r.rows[0])});
+const schoolRetirementSnapshotQueries = [
+ ['schools', 'SELECT to_jsonb(t) AS row_json FROM schools t WHERE t.id=$1'],
+ ['users', 'SELECT to_jsonb(t) AS row_json FROM users t WHERE t.school_id=$1'],
+ ['school_academic_year_settings', 'SELECT to_jsonb(t) AS row_json FROM school_academic_year_settings t WHERE t.school_id=$1'],
+ ['enrollments', 'SELECT to_jsonb(t) AS row_json FROM enrollments t WHERE t.school_id=$1'],
+ ['books', 'SELECT to_jsonb(t) AS row_json FROM books t WHERE t.school_id=$1'],
+ ['units', 'SELECT to_jsonb(t) AS row_json FROM units t JOIN books p ON p.id=t.book_id WHERE p.school_id=$1'],
+ ['lessons_chunks', 'SELECT to_jsonb(t) AS row_json FROM lessons_chunks t JOIN books p ON p.id=t.book_id WHERE p.school_id=$1'],
+ ['teacher_book_assignments', 'SELECT to_jsonb(t) AS row_json FROM teacher_book_assignments t WHERE t.school_id=$1'],
+ ['school_curriculum_settings', 'SELECT to_jsonb(t) AS row_json FROM school_curriculum_settings t WHERE t.school_id=$1'],
+ ['student_questions', 'SELECT to_jsonb(t) AS row_json FROM student_questions t WHERE t.school_id=$1'],
+ ['teacher_assignments', 'SELECT to_jsonb(t) AS row_json FROM teacher_assignments t WHERE t.school_id=$1'],
+ ['teacher_assignment_grades', 'SELECT to_jsonb(t) AS row_json FROM teacher_assignment_grades t JOIN teacher_assignments p ON p.id=t.assignment_id WHERE p.school_id=$1'],
+ ['teacher_lesson_sessions', 'SELECT to_jsonb(t) AS row_json FROM teacher_lesson_sessions t WHERE t.school_id=$1'],
+ ['whiteboard_pages', 'SELECT to_jsonb(t) AS row_json FROM whiteboard_pages t JOIN teacher_lesson_sessions p ON p.id=t.session_id WHERE p.school_id=$1'],
+ ['teacher_lesson_notes', 'SELECT to_jsonb(t) AS row_json FROM teacher_lesson_notes t JOIN teacher_lesson_sessions p ON p.id=t.session_id WHERE p.school_id=$1'],
+ ['lesson_conversations', 'SELECT to_jsonb(t) AS row_json FROM lesson_conversations t WHERE t.school_id=$1'],
+ ['lesson_messages', 'SELECT to_jsonb(t) AS row_json FROM lesson_messages t JOIN lesson_conversations p ON p.id=t.conversation_id WHERE p.school_id=$1'],
+ ['lesson_schedule', 'SELECT to_jsonb(t) AS row_json FROM lesson_schedule t WHERE t.school_id=$1'],
+ ['lesson_homework', 'SELECT to_jsonb(t) AS row_json FROM lesson_homework t WHERE t.school_id=$1'],
+ ['homework_questions', 'SELECT to_jsonb(t) AS row_json FROM homework_questions t JOIN lesson_homework p ON p.id=t.homework_id WHERE p.school_id=$1'],
+ ['homework_submissions', 'SELECT to_jsonb(t) AS row_json FROM homework_submissions t WHERE t.school_id=$1'],
+ ['homework_answers', 'SELECT to_jsonb(t) AS row_json FROM homework_answers t JOIN homework_submissions p ON p.id=t.submission_id WHERE p.school_id=$1'],
+ ['school_academic_stages', 'SELECT to_jsonb(t) AS row_json FROM school_academic_stages t WHERE t.school_id=$1'],
+ ['school_grade_levels', 'SELECT to_jsonb(t) AS row_json FROM school_grade_levels t WHERE t.school_id=$1'],
+ ['assessments', 'SELECT to_jsonb(t) AS row_json FROM assessments t WHERE t.school_id=$1'],
+ ['assessment_questions', 'SELECT to_jsonb(t) AS row_json FROM assessment_questions t JOIN assessments p ON p.id=t.assessment_id WHERE p.school_id=$1'],
+ ['assessment_attempts', 'SELECT to_jsonb(t) AS row_json FROM assessment_attempts t WHERE t.school_id=$1'],
+ ['assessment_answers', 'SELECT to_jsonb(t) AS row_json FROM assessment_answers t JOIN assessment_attempts p ON p.id=t.attempt_id WHERE p.school_id=$1'],
+ ['assessment_results', 'SELECT to_jsonb(t) AS row_json FROM assessment_results t WHERE t.school_id=$1'],
+ ['assessment_email_releases', 'SELECT to_jsonb(t) AS row_json FROM assessment_email_releases t WHERE t.school_id=$1'],
+ ['assessment_email_delivery_logs', 'SELECT to_jsonb(t) AS row_json FROM assessment_email_delivery_logs t WHERE t.school_id=$1'],
+ ['assessment_audience', 'SELECT to_jsonb(t) AS row_json FROM assessment_audience t WHERE t.school_id=$1']
+];
+async function getSchoolRetirementInventory(client,schoolId){
+ const result=await client.query(`SELECT s.id AS school_id,s.name,s.status,
+  jsonb_build_object(
+   'accounts',(SELECT COUNT(*)::int FROM users u WHERE u.school_id=s.id),
+   'active_accounts',(SELECT COUNT(*)::int FROM users u WHERE u.school_id=s.id AND u.is_active=true),
+   'enrollments',(SELECT COUNT(*)::int FROM enrollments e WHERE e.school_id=s.id),
+   'academic_stages',(SELECT COUNT(*)::int FROM school_academic_stages st WHERE st.school_id=s.id),
+   'grade_levels',(SELECT COUNT(*)::int FROM school_grade_levels g WHERE g.school_id=s.id),
+   'teacher_assignments',(SELECT COUNT(*)::int FROM teacher_assignments ta WHERE ta.school_id=s.id),
+   'assignment_mappings',(SELECT COUNT(*)::int FROM teacher_assignment_grades ag JOIN teacher_assignments ta ON ta.id=ag.assignment_id WHERE ta.school_id=s.id),
+   'teacher_book_assignments',(SELECT COUNT(*)::int FROM teacher_book_assignments tba WHERE tba.school_id=s.id),
+   'books',(SELECT COUNT(*)::int FROM books b WHERE b.school_id=s.id),
+   'units',(SELECT COUNT(*)::int FROM units un JOIN books b ON b.id=un.book_id WHERE b.school_id=s.id),
+   'lesson_chunks',(SELECT COUNT(*)::int FROM lessons_chunks lc JOIN books b ON b.id=lc.book_id WHERE b.school_id=s.id),
+   'lesson_sessions',(SELECT COUNT(*)::int FROM teacher_lesson_sessions ls WHERE ls.school_id=s.id),
+   'lesson_notes',(SELECT COUNT(*)::int FROM teacher_lesson_notes n JOIN teacher_lesson_sessions ls ON ls.id=n.session_id WHERE ls.school_id=s.id),
+   'whiteboard_pages',(SELECT COUNT(*)::int FROM whiteboard_pages wp JOIN teacher_lesson_sessions ls ON ls.id=wp.session_id WHERE ls.school_id=s.id),
+   'lesson_schedule',(SELECT COUNT(*)::int FROM lesson_schedule sc WHERE sc.school_id=s.id),
+   'lesson_homework',(SELECT COUNT(*)::int FROM lesson_homework h WHERE h.school_id=s.id),
+   'homework_questions',(SELECT COUNT(*)::int FROM homework_questions hq JOIN lesson_homework h ON h.id=hq.homework_id WHERE h.school_id=s.id),
+   'homework_submissions',(SELECT COUNT(*)::int FROM homework_submissions hs WHERE hs.school_id=s.id),
+   'homework_answers',(SELECT COUNT(*)::int FROM homework_answers ha JOIN homework_submissions hs ON hs.id=ha.submission_id WHERE hs.school_id=s.id),
+   'student_questions',(SELECT COUNT(*)::int FROM student_questions sq WHERE sq.school_id=s.id),
+   'lesson_conversations',(SELECT COUNT(*)::int FROM lesson_conversations c WHERE c.school_id=s.id),
+   'lesson_messages',(SELECT COUNT(*)::int FROM lesson_messages m JOIN lesson_conversations c ON c.id=m.conversation_id WHERE c.school_id=s.id),
+   'assessments',(SELECT COUNT(*)::int FROM assessments a WHERE a.school_id=s.id),
+   'assessment_questions',(SELECT COUNT(*)::int FROM assessment_questions aq JOIN assessments a ON a.id=aq.assessment_id WHERE a.school_id=s.id),
+   'assessment_attempts',(SELECT COUNT(*)::int FROM assessment_attempts aa WHERE aa.school_id=s.id),
+   'assessment_answers',(SELECT COUNT(*)::int FROM assessment_answers ans JOIN assessment_attempts aa ON aa.id=ans.attempt_id WHERE aa.school_id=s.id),
+   'assessment_results',(SELECT COUNT(*)::int FROM assessment_results ar WHERE ar.school_id=s.id),
+   'assessment_email_releases',(SELECT COUNT(*)::int FROM assessment_email_releases er WHERE er.school_id=s.id),
+   'assessment_email_delivery_logs',(SELECT COUNT(*)::int FROM assessment_email_delivery_logs dl WHERE dl.school_id=s.id),
+   'removable_homework',(SELECT COUNT(*)::int FROM lesson_homework h WHERE h.school_id=s.id AND NOT EXISTS(SELECT 1 FROM homework_submissions hs WHERE hs.homework_id=h.id)),
+   'removable_lessons',(SELECT COUNT(*)::int FROM teacher_lesson_sessions ls WHERE ls.school_id=s.id
+    AND NOT EXISTS(SELECT 1 FROM lesson_conversations c WHERE c.lesson_id=ls.id)
+    AND NOT EXISTS(SELECT 1 FROM lesson_homework h JOIN homework_submissions hs ON hs.homework_id=h.id WHERE h.lesson_id=ls.id)
+    AND NOT EXISTS(SELECT 1 FROM teacher_lesson_notes n WHERE n.session_id=ls.id)
+    AND NOT EXISTS(SELECT 1 FROM whiteboard_pages wp WHERE wp.session_id=ls.id)),
+   'removable_assignments',(SELECT COUNT(*)::int FROM teacher_assignments ta WHERE ta.school_id=s.id
+    AND NOT EXISTS(SELECT 1 FROM assessments a WHERE a.assignment_id=ta.id)
+    AND NOT EXISTS(SELECT 1 FROM teacher_lesson_sessions ls WHERE ls.assignment_id=ta.id AND (
+     EXISTS(SELECT 1 FROM lesson_conversations c WHERE c.lesson_id=ls.id)
+     OR EXISTS(SELECT 1 FROM lesson_homework h JOIN homework_submissions hs ON hs.homework_id=h.id WHERE h.lesson_id=ls.id)
+     OR EXISTS(SELECT 1 FROM teacher_lesson_notes n WHERE n.session_id=ls.id)
+     OR EXISTS(SELECT 1 FROM whiteboard_pages wp WHERE wp.session_id=ls.id)
+    ))),
+   'removable_books',(SELECT COUNT(*)::int FROM books b WHERE b.school_id=s.id
+    AND NOT EXISTS(SELECT 1 FROM assessments a WHERE a.book_id=b.id)
+    AND NOT EXISTS(SELECT 1 FROM teacher_lesson_sessions ls WHERE ls.book_id=b.id AND (
+     EXISTS(SELECT 1 FROM lesson_conversations c WHERE c.lesson_id=ls.id)
+     OR EXISTS(SELECT 1 FROM lesson_homework h JOIN homework_submissions hs ON hs.homework_id=h.id WHERE h.lesson_id=ls.id)
+     OR EXISTS(SELECT 1 FROM teacher_lesson_notes n WHERE n.session_id=ls.id)
+     OR EXISTS(SELECT 1 FROM whiteboard_pages wp WHERE wp.session_id=ls.id)
+    ))),
+   'removable_schedules',(SELECT COUNT(*)::int FROM lesson_schedule sc WHERE sc.school_id=s.id),
+   'removable_curriculum_settings',(SELECT COUNT(*)::int FROM school_curriculum_settings cs WHERE cs.school_id=s.id),
+   'removable_teacher_book_assignments',(SELECT COUNT(*)::int FROM teacher_book_assignments tba WHERE tba.school_id=s.id)
+  ) AS counts
+  FROM schools s WHERE s.id=$1`,[schoolId]);
+ if(!result.rowCount)return null;
+ const row=result.rows[0];
+ const snapshot={};
+ for(const [table,sql] of schoolRetirementSnapshotQueries){
+  const rows=await client.query(sql+' ORDER BY to_jsonb(t)::text',[schoolId]);
+  snapshot[table]=rows.rows.map(item=>item.row_json);
+ }
+ const fingerprint=createHash('sha256').update(JSON.stringify({snapshot,counts:row.counts})).digest('hex');
+ return {...row,fingerprint};
+}
+app.post('/api/schools/:id/retirement-preview',auth,allow('super_admin'),async(req,res)=>{
+ const client=await pool.connect();
+ try{
+  await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+  const row=await getSchoolRetirementInventory(client,req.params.id);
+  await client.query('COMMIT');
+  if(!row)return res.status(404).json({error:'school_not_found'});
+  res.json({school_id:row.school_id,name:row.name,status:row.status,counts:row.counts,fingerprint:row.fingerprint,preview_only:true,notice:'هذه معاينة جرد فقط؛ لم يتم حذف أو تعديل أي سجل.'});
+ }catch(error){await client.query('ROLLBACK').catch(()=>{});throw error;}finally{client.release();}
+});
+app.post('/api/schools/:id/retirement-execute',auth,allow('super_admin'),async(req,res)=>{
+ const expectedFingerprint=String(req.body?.fingerprint||'');
+ const confirmedName=String(req.body?.confirm_school_name||'');
+ if(!expectedFingerprint||!confirmedName)return res.status(400).json({error:'fingerprint_and_school_name_confirmation_required'});
+ const client=await pool.connect();
+ try{
+  await client.query('BEGIN ISOLATION LEVEL SERIALIZABLE');
+  const locked=await client.query('SELECT id,name,status FROM schools WHERE id=$1 FOR UPDATE',[req.params.id]);
+  if(!locked.rowCount){await client.query('ROLLBACK');return res.status(404).json({error:'school_not_found'});}
+  const school=locked.rows[0];
+  if(confirmedName!==school.name){await client.query('ROLLBACK');return res.status(400).json({error:'school_name_confirmation_mismatch'});}
+  // Lock this school's existing records only. The school row lock also blocks new
+  // rows whose school_id foreign key references this school while retirement runs.
+  for(const [table,sql] of schoolRetirementSnapshotQueries){
+   const lockSql=sql.replace('SELECT to_jsonb(t) AS row_json','SELECT t.ctid')+' ORDER BY t.ctid FOR UPDATE OF t';
+   await client.query(lockSql,[school.id]);
+  }
+  const inventory=await getSchoolRetirementInventory(client,school.id);
+  if(inventory.fingerprint!==expectedFingerprint){await client.query('ROLLBACK');return res.status(409).json({error:'school_data_changed_since_preview',preview_fingerprint:inventory.fingerprint});}
+  const removed={};
+  const run=async(key,sql)=>{const result=await client.query(sql,[school.id]);removed[key]=result.rowCount;};
+  await run('lesson_schedules','DELETE FROM lesson_schedule WHERE school_id=$1');
+  await run('curriculum_settings','DELETE FROM school_curriculum_settings WHERE school_id=$1');
+  await run('teacher_book_assignments','DELETE FROM teacher_book_assignments WHERE school_id=$1');
+  await run('homework_without_submissions',`DELETE FROM lesson_homework h WHERE h.school_id=$1 AND NOT EXISTS(SELECT 1 FROM homework_submissions hs WHERE hs.homework_id=h.id)`);
+  await run('lessons_without_history',`DELETE FROM teacher_lesson_sessions ls WHERE ls.school_id=$1
+   AND NOT EXISTS(SELECT 1 FROM lesson_conversations c WHERE c.lesson_id=ls.id)
+   AND NOT EXISTS(SELECT 1 FROM lesson_homework h WHERE h.lesson_id=ls.id)
+   AND NOT EXISTS(SELECT 1 FROM teacher_lesson_notes n WHERE n.session_id=ls.id)
+   AND NOT EXISTS(SELECT 1 FROM whiteboard_pages wp WHERE wp.session_id=ls.id)`);
+  await run('assignments_without_history',`DELETE FROM teacher_assignments ta WHERE ta.school_id=$1 AND NOT EXISTS(SELECT 1 FROM assessments a WHERE a.assignment_id=ta.id) AND NOT EXISTS(SELECT 1 FROM teacher_lesson_sessions ls WHERE ls.assignment_id=ta.id)`);
+  await run('books_without_history',`DELETE FROM books b WHERE b.school_id=$1 AND NOT EXISTS(SELECT 1 FROM assessments a WHERE a.book_id=b.id) AND NOT EXISTS(SELECT 1 FROM teacher_lesson_sessions ls WHERE ls.book_id=b.id)`);
+  const deactivated=await client.query('UPDATE users SET is_active=false WHERE school_id=$1 AND is_active=true',[school.id]);
+  removed.accounts_deactivated=deactivated.rowCount;
+  const suspended=await client.query("UPDATE schools SET status='suspended' WHERE id=$1 AND status<>'suspended' RETURNING id",[school.id]);
+  removed.schools_suspended=suspended.rowCount;
+  const retained=await client.query(`SELECT
+   (SELECT COUNT(*)::int FROM users WHERE school_id=$1) AS accounts_retained,
+   (SELECT COUNT(*)::int FROM enrollments WHERE school_id=$1) AS enrollments_retained,
+   (SELECT COUNT(*)::int FROM student_questions WHERE school_id=$1) AS student_questions_retained,
+   (SELECT COUNT(*)::int FROM lesson_conversations WHERE school_id=$1) AS conversations_retained,
+   (SELECT COUNT(*)::int FROM teacher_lesson_notes n JOIN teacher_lesson_sessions ls ON ls.id=n.session_id WHERE ls.school_id=$1) AS lesson_notes_retained,
+   (SELECT COUNT(*)::int FROM whiteboard_pages wp JOIN teacher_lesson_sessions ls ON ls.id=wp.session_id WHERE ls.school_id=$1) AS whiteboard_pages_retained,
+   (SELECT COUNT(*)::int FROM lesson_homework h WHERE h.school_id=$1) AS homework_retained,
+   (SELECT COUNT(*)::int FROM homework_submissions WHERE school_id=$1) AS homework_submissions_retained,
+   (SELECT COUNT(*)::int FROM assessments WHERE school_id=$1) AS assessments_retained,
+   (SELECT COUNT(*)::int FROM assessment_attempts WHERE school_id=$1) AS attempts_retained,
+   (SELECT COUNT(*)::int FROM assessment_results WHERE school_id=$1) AS results_retained,
+   (SELECT COUNT(*)::int FROM assessment_audience WHERE school_id=$1) AS assessment_audience_retained`,[school.id]);
+  await client.query('COMMIT');
+  res.json({school_id:school.id,name:school.name,status:'suspended',removed,retained:retained.rows[0],school_and_accounts_preserved:true,production_action_requires_separate_explicit_confirmation:true});
+ }catch(error){
+  await client.query('ROLLBACK').catch(()=>{});
+  console.error('school_retirement_failed',error);
+  res.status(409).json({error:'school_retirement_failed_no_changes_committed',detail:error.code==='23503'?'protected_history_reference_exists':'transaction_rolled_back'});
+ }finally{client.release();}
+});
 async function buildSchoolConversionPreview(client,schoolId,targetType){
- const school=await client.query(`SELECT s.id,s.school_type,ay.academic_year FROM schools s LEFT JOIN school_academic_year_settings ay ON ay.school_id=s.id WHERE s.id=$1`,[schoolId]);
- if(!school.rowCount)return {error:'school_not_found'};
  if(!['annex','kindergarten'].includes(targetType))return {error:'invalid_school_type'};
+ const desiredStageName=targetType==='kindergarten'?'روضة أطفال':'ملحق دراسي';
+ const school=await client.query(`SELECT s.id,s.school_type,ay.academic_year,
+  (SELECT COUNT(*)::int FROM school_academic_stages st WHERE st.school_id=s.id AND st.is_active=true) AS active_stage_count,
+  (SELECT COUNT(*)::int FROM school_grade_levels g JOIN school_academic_stages st ON st.id=g.stage_id AND st.school_id=g.school_id WHERE g.school_id=s.id AND g.is_active=true AND st.is_active=true) AS active_grade_count,
+  (SELECT COUNT(*)::int FROM school_academic_stages st WHERE st.school_id=s.id AND st.name=$2 AND st.is_active=true) AS target_stage_count,
+  (SELECT COUNT(*)::int FROM school_grade_levels g JOIN school_academic_stages st ON st.id=g.stage_id AND st.school_id=g.school_id WHERE g.school_id=s.id AND st.name=$2 AND st.is_active=true AND g.name='الوحدة الدراسية' AND g.is_active=true) AS target_grade_count
+  FROM schools s LEFT JOIN school_academic_year_settings ay ON ay.school_id=s.id WHERE s.id=$1`,[schoolId,desiredStageName]);
+ if(!school.rowCount)return {error:'school_not_found'};
  const current=school.rows[0];
  const conflicts=[];
- if(current.school_type===targetType)conflicts.push('school_already_has_target_type');
+ const hasTargetStructure=current.active_stage_count===1&&current.active_grade_count===1&&current.target_stage_count===1&&current.target_grade_count===1;
+ if(current.school_type===targetType&&hasTargetStructure)conflicts.push('school_already_has_target_type');
  if(!current.academic_year)conflicts.push('current_academic_year_not_configured');
  const year=current.academic_year||'';
  const [enrollments,assignments,books,sessions,unmatchedSessions,duplicates,fingerprint]=await Promise.all([
@@ -157,14 +334,17 @@ async function buildSchoolConversionPreview(client,schoolId,targetType){
   client.query(`SELECT md5(concat_ws('|',
    COALESCE((SELECT string_agg(e.id::text||':'||e.grade||':'||COALESCE(e.grade_level_id::text,'')||':'||COALESCE(e.section,''),',' ORDER BY e.id) FROM enrollments e WHERE e.school_id=$1 AND e.academic_year=$2 AND e.status='active'),''),
    COALESCE((SELECT string_agg(ag.id::text||':'||ag.grade||':'||COALESCE(ag.grade_level_id::text,'')||':'||ag.book_id::text||':'||COALESCE(ag.section,'')||':'||b.grade||':'||COALESCE(b.grade_level_id::text,''),',' ORDER BY ag.id) FROM teacher_assignment_grades ag JOIN teacher_assignments ta ON ta.id=ag.assignment_id AND ta.school_id=$1 AND ta.status='active' JOIN books b ON b.id=ag.book_id AND b.school_id=ta.school_id WHERE ag.academic_year=$2 AND ag.status='active'),''),
-   COALESCE((SELECT string_agg(s.id::text||':'||s.assignment_id::text||':'||s.book_id::text||':'||s.grade||':'||COALESCE(s.grade_level_id::text,'')||':'||COALESCE(s.section,'')||':'||s.status,',' ORDER BY s.id) FROM teacher_lesson_sessions s WHERE s.school_id=$1 AND s.academic_year=$2),'')
+   COALESCE((SELECT string_agg(s.id::text||':'||s.assignment_id::text||':'||s.book_id::text||':'||s.grade||':'||COALESCE(s.grade_level_id::text,'')||':'||COALESCE(s.section,'')||':'||s.status,',' ORDER BY s.id) FROM teacher_lesson_sessions s WHERE s.school_id=$1 AND s.academic_year=$2),''),
+   COALESCE((SELECT string_agg(st.id::text||':'||st.name||':'||st.is_active::text,',' ORDER BY st.id) FROM school_academic_stages st WHERE st.school_id=$1),''),
+   COALESCE((SELECT string_agg(g.id::text||':'||g.stage_id::text||':'||g.name||':'||g.is_active::text,',' ORDER BY g.id) FROM school_grade_levels g WHERE g.school_id=$1),''),
+   COALESCE((SELECT string_agg(u.id::text||':'||COALESCE(u.grade,''),',' ORDER BY u.id) FROM users u WHERE u.school_id=$1 AND u.role='student'),'')
   )) AS fingerprint`,[schoolId,year])
  ]);
  if(duplicates.rows[0].count)conflicts.push('duplicate_active_assignment_mappings');
  if(unmatchedSessions.rows[0].count)conflicts.push('unmatched_current_year_lessons');
  return {
   school_id:schoolId,school_type:current.school_type,target_type:targetType,academic_year:year,
-  counts:{active_enrollments:enrollments.rows[0].count,active_assignment_mappings:assignments.rows[0].count,books:books.rows[0].count,current_year_lessons:sessions.rows[0].count,unmatched_current_year_lessons:unmatchedSessions.rows[0].count},
+  counts:{active_stages:current.active_stage_count,active_grades:current.active_grade_count,active_enrollments:enrollments.rows[0].count,active_assignment_mappings:assignments.rows[0].count,books:books.rows[0].count,current_year_lessons:sessions.rows[0].count,unmatched_current_year_lessons:unmatchedSessions.rows[0].count},
   fingerprint:fingerprint.rows[0].fingerprint,
   conflicts
  };
@@ -470,7 +650,7 @@ const openapi={openapi:'3.1.0',info:{title:'Unified Learning Platform API',versi
 
 /* Assessments: separate online and paper exam workflows, scoped to current school year and active enrollment. */
 app.get('/api/teacher/assessments',auth,allow('teacher'),async(req,res)=>{
- const r=await q(`SELECT a.*,(SELECT count(*) FROM assessment_questions x WHERE x.assessment_id=a.id)::int AS question_count,(SELECT count(*) FROM assessment_attempts t WHERE t.assessment_id=a.id)::int AS attempt_count,(SELECT count(*) FROM assessment_results z WHERE z.assessment_id=a.id)::int AS result_count FROM assessments a JOIN school_academic_year_settings ay ON ay.school_id=a.school_id AND ay.academic_year=a.academic_year WHERE a.school_id=$1 AND a.teacher_id=$2 ORDER BY a.created_at DESC`,[req.user.school_id,req.user.sub]);
+ const r=await q(`SELECT a.*,(SELECT count(*) FROM assessment_questions x WHERE x.assessment_id=a.id)::int AS question_count,(SELECT count(*) FROM assessment_attempts t WHERE t.assessment_id=a.id)::int AS attempt_count,(SELECT count(*) FROM assessment_results z WHERE z.assessment_id=a.id)::int AS result_count FROM assessments a WHERE a.school_id=$1 AND a.teacher_id=$2 ORDER BY a.academic_year DESC,a.created_at DESC`,[req.user.school_id,req.user.sub]);
  res.json(r.rows);
 });
 app.post('/api/teacher/assessments',auth,allow('teacher'),async(req,res)=>{
@@ -494,9 +674,9 @@ app.post('/api/teacher/assessments',auth,allow('teacher'),async(req,res)=>{
  }catch(e){await client.query('ROLLBACK');console.error(e);res.status(500).json({error:'assessment_create_failed'});}finally{client.release();}
 });
 app.get('/api/teacher/assessments/:id/results',auth,allow('teacher'),async(req,res)=>{
- const a=await q(`SELECT id,grade,section,academic_year,max_score,delivery_mode FROM assessments a JOIN school_academic_year_settings ay ON ay.school_id=a.school_id AND ay.academic_year=a.academic_year WHERE a.id=$1 AND a.school_id=$2 AND a.teacher_id=$3`,[req.params.id,req.user.school_id,req.user.sub]);
+ const a=await q(`SELECT id,grade,section,academic_year,max_score,delivery_mode FROM assessments a WHERE a.id=$1 AND a.school_id=$2 AND a.teacher_id=$3`,[req.params.id,req.user.school_id,req.user.sub]);
  if(!a.rowCount)return res.status(404).json({error:'assessment_not_found'});
- const r=await q(`SELECT u.id AS student_id,u.full_name,en.grade,en.section,z.id AS result_id,z.score,z.max_score,z.result_source,z.feedback,z.recorded_at,z.teacher_approved,z.teacher_approved_by,z.teacher_approved_at FROM users u JOIN enrollments en ON en.student_id=u.id AND en.school_id=u.school_id AND en.academic_year=$3 AND en.status='active' AND en.grade=$4 AND en.section IS NOT DISTINCT FROM $5 LEFT JOIN assessment_results z ON z.assessment_id=$1 AND z.student_id=u.id AND z.school_id=u.school_id AND z.academic_year=$3 WHERE u.school_id=$2 AND u.role='student' AND u.is_active=true ORDER BY u.full_name`,[req.params.id,req.user.school_id,a.rows[0].academic_year,a.rows[0].grade,a.rows[0].section]);
+ const r=await q(`SELECT u.id AS student_id,u.full_name,aa.grade_snapshot AS grade,aa.section_snapshot AS section,z.id AS result_id,z.score,z.max_score,z.result_source,z.feedback,z.recorded_at,z.teacher_approved,z.teacher_approved_by,z.teacher_approved_at FROM assessment_audience aa JOIN users u ON u.id=aa.student_id AND u.school_id=aa.school_id AND u.role='student' AND u.is_active=true LEFT JOIN assessment_results z ON z.assessment_id=aa.assessment_id AND z.student_id=u.id AND z.school_id=aa.school_id AND z.academic_year=aa.academic_year WHERE aa.assessment_id=$1 AND aa.school_id=$2 AND aa.academic_year=$3 ORDER BY u.full_name`,[req.params.id,req.user.school_id,a.rows[0].academic_year]);
  res.json({assessment:a.rows[0],students:r.rows});
 });
 app.post('/api/teacher/assessments/:id/results/:studentId/approve',auth,allow('teacher'),async(req,res)=>{
@@ -506,8 +686,7 @@ app.post('/api/teacher/assessments/:id/results/:studentId/approve',auth,allow('t
   const result=await client.query(`SELECT z.id
    FROM assessment_results z
    JOIN assessments a ON a.id=z.assessment_id AND a.school_id=z.school_id AND a.academic_year=z.academic_year
-   JOIN school_academic_year_settings ay ON ay.school_id=a.school_id AND ay.academic_year=a.academic_year
-   JOIN enrollments en ON en.student_id=z.student_id AND en.school_id=z.school_id AND en.academic_year=z.academic_year AND en.grade=a.grade AND (a.grade_level_id IS NULL OR en.grade_level_id=a.grade_level_id) AND en.section IS NOT DISTINCT FROM a.section AND en.status='active'
+   JOIN assessment_audience aa ON aa.assessment_id=a.id AND aa.school_id=z.school_id AND aa.academic_year=z.academic_year AND aa.student_id=z.student_id
    WHERE a.id=$1 AND a.school_id=$2 AND a.teacher_id=$3 AND z.student_id=$4
    FOR UPDATE OF z,a`,[req.params.id,req.user.school_id,req.user.sub,req.params.studentId]);
   if(!result.rowCount){await client.query('ROLLBACK');return res.status(404).json({error:'assessment_result_not_found'});}
@@ -521,11 +700,11 @@ app.post('/api/teacher/assessments/:id/paper-results',auth,allow('teacher'),asyn
  const client=await pool.connect();
  try{
   await client.query('BEGIN');
-  const a=await client.query(`SELECT a.* FROM assessments a JOIN school_academic_year_settings ay ON ay.school_id=a.school_id AND ay.academic_year=a.academic_year WHERE a.id=$1 AND a.school_id=$2 AND a.teacher_id=$3 AND a.status IN ('published','closed') AND a.delivery_mode IN ('paper','both') FOR UPDATE OF a`,[req.params.id,req.user.school_id,req.user.sub]);
+  const a=await client.query(`SELECT a.* FROM assessments a WHERE a.id=$1 AND a.school_id=$2 AND a.teacher_id=$3 AND a.status IN ('published','closed') AND a.delivery_mode IN ('paper','both') FOR UPDATE OF a`,[req.params.id,req.user.school_id,req.user.sub]);
   if(!a.rowCount){await client.query('ROLLBACK');return res.status(404).json({error:'paper_assessment_not_found'});}
   const saved=[];
   for(const x of entries){const score=Number(x.score);if(score<0||score>a.rows[0].max_score){await client.query('ROLLBACK');return res.status(400).json({error:'score_out_of_range',student_id:x.student_id});}
-   const student=await client.query(`SELECT u.id FROM users u JOIN enrollments en ON en.student_id=u.id AND en.school_id=u.school_id WHERE u.id=$1 AND u.school_id=$2 AND u.role='student' AND u.is_active=true AND en.academic_year=$3 AND en.grade=$4 AND en.section IS NOT DISTINCT FROM $5 AND en.status='active'`,[x.student_id,req.user.school_id,a.rows[0].academic_year,a.rows[0].grade,a.rows[0].section]);
+   const student=await client.query(`SELECT u.id FROM assessment_audience aa JOIN users u ON u.id=aa.student_id AND u.school_id=aa.school_id WHERE aa.assessment_id=$3 AND aa.school_id=$2 AND aa.academic_year=$4 AND aa.student_id=$1 AND u.role='student' AND u.is_active=true`,[x.student_id,req.user.school_id,a.rows[0].id,a.rows[0].academic_year]);
    if(!student.rowCount){await client.query('ROLLBACK');return res.status(404).json({error:'student_not_in_assessment_class',student_id:x.student_id});}
    const z=await client.query(`INSERT INTO assessment_results(assessment_id,school_id,academic_year,student_id,result_source,score,max_score,feedback,recorded_by,teacher_approved,teacher_approved_by,teacher_approved_at) VALUES($1,$2,$3,$4,'paper',$5,$6,$7,$8,true,$8,now()) ON CONFLICT(assessment_id,student_id) DO UPDATE SET attempt_id=NULL,result_source='paper',score=EXCLUDED.score,max_score=EXCLUDED.max_score,feedback=EXCLUDED.feedback,recorded_by=EXCLUDED.recorded_by,teacher_approved=true,teacher_approved_by=EXCLUDED.teacher_approved_by,teacher_approved_at=now(),recorded_at=now(),updated_at=now() RETURNING id,student_id,score,max_score,result_source,teacher_approved`,[a.rows[0].id,req.user.school_id,a.rows[0].academic_year,x.student_id,score,a.rows[0].max_score,String(x.feedback||''),req.user.sub]);
    saved.push(z.rows[0]);
@@ -534,9 +713,9 @@ app.post('/api/teacher/assessments/:id/paper-results',auth,allow('teacher'),asyn
  }catch(e){await client.query('ROLLBACK');console.error(e);res.status(500).json({error:'paper_results_save_failed'});}finally{client.release();}
 });
 app.get('/api/teacher/assessments/:id/attempts',auth,allow('teacher'),async(req,res)=>{
- const access=await q(`SELECT a.id FROM assessments a JOIN school_academic_year_settings ay ON ay.school_id=a.school_id AND ay.academic_year=a.academic_year WHERE a.id=$1 AND a.school_id=$2 AND a.teacher_id=$3`,[req.params.id,req.user.school_id,req.user.sub]);
+ const access=await q(`SELECT a.id FROM assessments a WHERE a.id=$1 AND a.school_id=$2 AND a.teacher_id=$3`,[req.params.id,req.user.school_id,req.user.sub]);
  if(!access.rowCount)return res.status(404).json({error:'assessment_not_found'});
- const r=await q(`SELECT t.id AS attempt_id,t.student_id,u.full_name,t.attempt_number,t.status,t.started_at,t.submitted_at,t.score,t.feedback,COALESCE(json_agg(json_build_object('question_id',x.id,'question_text',x.question_text,'question_type',x.question_type,'options',x.options,'correct_answer',x.correct_answer,'points',x.points,'answer_text',aa.answer_text,'awarded_points',aa.awarded_points,'feedback',aa.feedback) ORDER BY x.position) FILTER(WHERE x.id IS NOT NULL),'[]'::json) AS answers FROM assessment_attempts t JOIN assessments a ON a.id=t.assessment_id JOIN users u ON u.id=t.student_id AND u.school_id=t.school_id LEFT JOIN assessment_questions x ON x.assessment_id=a.id LEFT JOIN assessment_answers aa ON aa.attempt_id=t.id AND aa.question_id=x.id WHERE t.assessment_id=$1 AND t.school_id=$2 GROUP BY t.id,u.full_name ORDER BY t.submitted_at DESC NULLS LAST`,[req.params.id,req.user.school_id]);
+ const r=await q(`SELECT t.id AS attempt_id,t.student_id,u.full_name,t.attempt_number,t.status,t.started_at,t.submitted_at,t.score,t.feedback,COALESCE(json_agg(json_build_object('question_id',x.id,'question_text',x.question_text,'question_type',x.question_type,'options',x.options,'correct_answer',x.correct_answer,'points',x.points,'answer_text',aa.answer_text,'awarded_points',aa.awarded_points,'feedback',aa.feedback) ORDER BY x.position) FILTER(WHERE x.id IS NOT NULL),'[]'::json) AS answers FROM assessment_attempts t JOIN assessments a ON a.id=t.assessment_id JOIN assessment_audience audience ON audience.assessment_id=t.assessment_id AND audience.school_id=t.school_id AND audience.academic_year=t.academic_year AND audience.student_id=t.student_id JOIN users u ON u.id=t.student_id AND u.school_id=t.school_id LEFT JOIN assessment_questions x ON x.assessment_id=a.id LEFT JOIN assessment_answers aa ON aa.attempt_id=t.id AND aa.question_id=x.id WHERE t.assessment_id=$1 AND t.school_id=$2 GROUP BY t.id,u.full_name ORDER BY t.submitted_at DESC NULLS LAST`,[req.params.id,req.user.school_id]);
  res.json(r.rows);
 });
 app.post('/api/teacher/assessments/attempts/:id/grade',auth,allow('teacher'),async(req,res)=>{
@@ -545,7 +724,7 @@ app.post('/api/teacher/assessments/attempts/:id/grade',auth,allow('teacher'),asy
  const client=await pool.connect();
  try{
   await client.query('BEGIN');
-  const t=await client.query(`SELECT t.id,t.assessment_id,t.student_id,t.school_id,t.academic_year,a.max_score FROM assessment_attempts t JOIN assessments a ON a.id=t.assessment_id JOIN school_academic_year_settings ay ON ay.school_id=a.school_id AND ay.academic_year=a.academic_year WHERE t.id=$1 AND t.school_id=$2 AND a.teacher_id=$3 AND t.status='submitted' FOR UPDATE OF t,a`,[req.params.id,req.user.school_id,req.user.sub]);
+  const t=await client.query(`SELECT t.id,t.assessment_id,t.student_id,t.school_id,t.academic_year,a.max_score FROM assessment_attempts t JOIN assessments a ON a.id=t.assessment_id JOIN assessment_audience audience ON audience.assessment_id=t.assessment_id AND audience.school_id=t.school_id AND audience.academic_year=t.academic_year AND audience.student_id=t.student_id WHERE t.id=$1 AND t.school_id=$2 AND a.teacher_id=$3 AND t.status='submitted' FOR UPDATE OF t,a`,[req.params.id,req.user.school_id,req.user.sub]);
   if(!t.rowCount){await client.query('ROLLBACK');return res.status(404).json({error:'attempt_not_found_or_not_submitted'});}
   if(score>Number(t.rows[0].max_score)){await client.query('ROLLBACK');return res.status(400).json({error:'score_out_of_range'});}
   await client.query(`UPDATE assessment_attempts SET score=$1,feedback=$2,status='graded',graded_by=$3,graded_at=now() WHERE id=$4`,[score,feedback,req.user.sub,req.params.id]);
@@ -554,11 +733,11 @@ app.post('/api/teacher/assessments/attempts/:id/grade',auth,allow('teacher'),asy
  }catch(e){await client.query('ROLLBACK');console.error(e);res.status(500).json({error:'assessment_grade_failed'});}finally{client.release();}
 });
 app.get('/api/student/assessments',auth,allow('student'),async(req,res)=>{
- const r=await q(`SELECT a.id,a.assessment_type,a.period_label,a.term,a.title,a.instructions,a.delivery_mode,a.duration_minutes,a.max_score,a.max_attempts,a.starts_at,a.ends_at,a.status,b.title AS book_title,(SELECT count(*) FROM assessment_questions x WHERE x.assessment_id=a.id)::int AS question_count,t.id AS latest_attempt_id,t.status AS attempt_status,CASE WHEN z.teacher_approved IS TRUE THEN z.score ELSE NULL END AS score,CASE WHEN z.teacher_approved IS TRUE THEN z.max_score ELSE NULL END AS result_max_score,CASE WHEN z.teacher_approved IS TRUE THEN z.result_source ELSE NULL END AS result_source FROM assessments a JOIN books b ON b.id=a.book_id AND b.school_id=a.school_id JOIN users u ON u.id=$2 AND u.school_id=a.school_id AND u.role='student' AND u.is_active=true JOIN enrollments en ON en.student_id=u.id AND en.school_id=u.school_id AND en.academic_year=a.academic_year AND en.grade=a.grade AND (a.grade_level_id IS NULL OR en.grade_level_id=a.grade_level_id) AND en.section IS NOT DISTINCT FROM a.section AND en.status='active' JOIN school_academic_year_settings ay ON ay.school_id=a.school_id AND ay.academic_year=a.academic_year LEFT JOIN LATERAL(SELECT id,status FROM assessment_attempts WHERE assessment_id=a.id AND student_id=u.id ORDER BY attempt_number DESC LIMIT 1)t ON true LEFT JOIN assessment_results z ON z.assessment_id=a.id AND z.student_id=u.id WHERE a.school_id=$1 AND a.status='published' ORDER BY a.starts_at NULLS FIRST,a.created_at DESC`,[req.user.school_id,req.user.sub]);
+ const r=await q(`SELECT a.id,a.assessment_type,a.period_label,a.term,a.title,a.instructions,a.delivery_mode,a.duration_minutes,a.max_score,a.max_attempts,a.starts_at,a.ends_at,a.status,b.title AS book_title,(SELECT count(*) FROM assessment_questions x WHERE x.assessment_id=a.id)::int AS question_count,t.id AS latest_attempt_id,t.status AS attempt_status,CASE WHEN z.teacher_approved IS TRUE THEN z.score ELSE NULL END AS score,CASE WHEN z.teacher_approved IS TRUE THEN z.max_score ELSE NULL END AS result_max_score,CASE WHEN z.teacher_approved IS TRUE THEN z.result_source ELSE NULL END AS result_source FROM assessments a JOIN books b ON b.id=a.book_id AND b.school_id=a.school_id JOIN users u ON u.id=$2 AND u.school_id=a.school_id AND u.role='student' AND u.is_active=true JOIN assessment_audience aa ON aa.assessment_id=a.id AND aa.school_id=a.school_id AND aa.academic_year=a.academic_year AND aa.student_id=u.id LEFT JOIN LATERAL(SELECT id,status FROM assessment_attempts WHERE assessment_id=a.id AND student_id=u.id ORDER BY attempt_number DESC LIMIT 1)t ON true LEFT JOIN assessment_results z ON z.assessment_id=a.id AND z.student_id=u.id WHERE a.school_id=$1 AND a.status IN ('published','closed','archived') ORDER BY a.academic_year DESC,a.starts_at NULLS FIRST,a.created_at DESC`,[req.user.school_id,req.user.sub]);
  res.json(r.rows);
 });
 app.get('/api/student/assessments/:id',auth,allow('student'),async(req,res)=>{
- const a=await q(`SELECT a.id,a.assessment_type,a.period_label,a.term,a.title,a.instructions,a.delivery_mode,a.duration_minutes,a.max_score,a.max_attempts,a.starts_at,a.ends_at,a.grade,a.section,(a.delivery_mode IN ('online','both') AND (a.starts_at IS NULL OR a.starts_at<=now()) AND (a.ends_at IS NULL OR a.ends_at>now())) AS questions_available,b.title AS book_title,t.id AS latest_attempt_id,t.status AS attempt_status,CASE WHEN z.teacher_approved IS TRUE THEN z.score ELSE NULL END AS score,CASE WHEN z.teacher_approved IS TRUE THEN z.max_score ELSE NULL END AS result_max_score,CASE WHEN z.teacher_approved IS TRUE THEN z.feedback ELSE NULL END AS result_feedback,z.teacher_approved,COALESCE(er.approved,false) AS email_release_approved FROM assessments a JOIN books b ON b.id=a.book_id AND b.school_id=a.school_id JOIN users u ON u.id=$3 AND u.school_id=a.school_id AND u.role='student' AND u.is_active=true JOIN enrollments en ON en.student_id=u.id AND en.school_id=u.school_id AND en.academic_year=a.academic_year AND en.grade=a.grade AND (a.grade_level_id IS NULL OR en.grade_level_id=a.grade_level_id) AND en.section IS NOT DISTINCT FROM a.section AND en.status='active' JOIN school_academic_year_settings ay ON ay.school_id=a.school_id AND ay.academic_year=a.academic_year LEFT JOIN LATERAL(SELECT id,status FROM assessment_attempts WHERE assessment_id=a.id AND student_id=u.id ORDER BY attempt_number DESC LIMIT 1)t ON true LEFT JOIN assessment_results z ON z.assessment_id=a.id AND z.student_id=u.id LEFT JOIN assessment_email_releases er ON er.assessment_id=a.id AND er.school_id=a.school_id WHERE a.id=$1 AND a.school_id=$2 AND a.status='published'`,[req.params.id,req.user.school_id,req.user.sub]);
+ const a=await q(`SELECT a.id,a.assessment_type,a.period_label,a.term,a.title,a.instructions,a.delivery_mode,a.duration_minutes,a.max_score,a.max_attempts,a.starts_at,a.ends_at,a.grade,a.section,(a.delivery_mode IN ('online','both') AND (a.starts_at IS NULL OR a.starts_at<=now()) AND (a.ends_at IS NULL OR a.ends_at>now())) AS questions_available,b.title AS book_title,t.id AS latest_attempt_id,t.status AS attempt_status,CASE WHEN z.teacher_approved IS TRUE THEN z.score ELSE NULL END AS score,CASE WHEN z.teacher_approved IS TRUE THEN z.max_score ELSE NULL END AS result_max_score,CASE WHEN z.teacher_approved IS TRUE THEN z.feedback ELSE NULL END AS result_feedback,z.teacher_approved,COALESCE(er.approved,false) AS email_release_approved FROM assessments a JOIN books b ON b.id=a.book_id AND b.school_id=a.school_id JOIN users u ON u.id=$3 AND u.school_id=a.school_id AND u.role='student' AND u.is_active=true JOIN assessment_audience aa ON aa.assessment_id=a.id AND aa.school_id=a.school_id AND aa.academic_year=a.academic_year AND aa.student_id=u.id LEFT JOIN LATERAL(SELECT id,status FROM assessment_attempts WHERE assessment_id=a.id AND student_id=u.id ORDER BY attempt_number DESC LIMIT 1)t ON true LEFT JOIN assessment_results z ON z.assessment_id=a.id AND z.student_id=u.id LEFT JOIN assessment_email_releases er ON er.assessment_id=a.id AND er.school_id=a.school_id WHERE a.id=$1 AND a.school_id=$2 AND a.status IN ('published','closed','archived')`,[req.params.id,req.user.school_id,req.user.sub]);
  if(!a.rowCount)return res.status(404).json({error:'assessment_not_found'});
  const qs=a.rows[0].questions_available?await q(`SELECT id,question_text,question_type,options,points,position FROM assessment_questions WHERE assessment_id=$1 ORDER BY position`,[req.params.id]):{rows:[]};
  res.json({...a.rows[0],questions:qs.rows});
@@ -568,7 +747,7 @@ app.post('/api/student/assessments/:id/start',auth,allow('student'),async(req,re
  try{
   await client.query('BEGIN');
   await client.query('SELECT id FROM users WHERE id=$1 FOR UPDATE',[req.user.sub]);
-  const a=await client.query(`SELECT a.* FROM assessments a JOIN users u ON u.id=$3 AND u.school_id=a.school_id AND u.role='student' AND u.is_active=true JOIN enrollments en ON en.student_id=u.id AND en.school_id=u.school_id AND en.academic_year=a.academic_year AND en.grade=a.grade AND (a.grade_level_id IS NULL OR en.grade_level_id=a.grade_level_id) AND en.section IS NOT DISTINCT FROM a.section AND en.status='active' JOIN school_academic_year_settings ay ON ay.school_id=a.school_id AND ay.academic_year=a.academic_year WHERE a.id=$1 AND a.school_id=$2 AND a.status='published' AND a.delivery_mode IN ('online','both') AND (a.starts_at IS NULL OR a.starts_at<=now()) AND (a.ends_at IS NULL OR a.ends_at>now()) FOR SHARE OF a,u,en`,[req.params.id,req.user.school_id,req.user.sub]);
+  const a=await client.query(`SELECT a.* FROM assessments a JOIN users u ON u.id=$3 AND u.school_id=a.school_id AND u.role='student' AND u.is_active=true JOIN assessment_audience aa ON aa.assessment_id=a.id AND aa.school_id=a.school_id AND aa.academic_year=a.academic_year AND aa.student_id=u.id JOIN school_academic_year_settings ay ON ay.school_id=a.school_id AND ay.academic_year=a.academic_year WHERE a.id=$1 AND a.school_id=$2 AND a.status='published' AND a.delivery_mode IN ('online','both') AND (a.starts_at IS NULL OR a.starts_at<=now()) AND (a.ends_at IS NULL OR a.ends_at>now()) FOR SHARE OF a,u,aa`,[req.params.id,req.user.school_id,req.user.sub]);
   if(!a.rowCount){await client.query('ROLLBACK');return res.status(404).json({error:'assessment_not_available'});}
   const existing=await client.query(`SELECT id,attempt_number,started_at FROM assessment_attempts WHERE assessment_id=$1 AND student_id=$2 AND status='in_progress' ORDER BY attempt_number DESC LIMIT 1 FOR UPDATE`,[req.params.id,req.user.sub]);
   if(existing.rowCount){await client.query('COMMIT');return res.json({attempt:existing.rows[0],resumed:true});}
@@ -585,7 +764,7 @@ app.post('/api/student/assessments/:id/submit',auth,allow('student'),async(req,r
  const client=await pool.connect();
  try{
   await client.query('BEGIN');
-  const a=await client.query(`SELECT a.*,t.id AS attempt_id,t.attempt_number,t.started_at,t.status AS attempt_status FROM assessments a JOIN users u ON u.id=$3 AND u.school_id=a.school_id AND u.role='student' AND u.is_active=true JOIN enrollments en ON en.student_id=u.id AND en.school_id=u.school_id AND en.academic_year=a.academic_year AND en.grade=a.grade AND (a.grade_level_id IS NULL OR en.grade_level_id=a.grade_level_id) AND en.section IS NOT DISTINCT FROM a.section AND en.status='active' JOIN school_academic_year_settings ay ON ay.school_id=a.school_id AND ay.academic_year=a.academic_year JOIN assessment_attempts t ON t.assessment_id=a.id AND t.student_id=u.id AND t.school_id=a.school_id AND t.academic_year=a.academic_year WHERE a.id=$1 AND a.school_id=$2 AND t.id=$4 AND a.status='published' AND t.status='in_progress' AND a.delivery_mode IN ('online','both') FOR UPDATE OF a,t`,[req.params.id,req.user.school_id,req.user.sub,attemptId]);
+  const a=await client.query(`SELECT a.*,t.id AS attempt_id,t.attempt_number,t.started_at,t.status AS attempt_status FROM assessments a JOIN users u ON u.id=$3 AND u.school_id=a.school_id AND u.role='student' AND u.is_active=true JOIN assessment_audience aa ON aa.assessment_id=a.id AND aa.school_id=a.school_id AND aa.academic_year=a.academic_year AND aa.student_id=u.id JOIN assessment_attempts t ON t.assessment_id=a.id AND t.student_id=u.id AND t.school_id=a.school_id AND t.academic_year=a.academic_year WHERE a.id=$1 AND a.school_id=$2 AND t.id=$4 AND a.status='published' AND t.status='in_progress' AND a.delivery_mode IN ('online','both') FOR UPDATE OF a,t`,[req.params.id,req.user.school_id,req.user.sub,attemptId]);
   if(!a.rowCount){await client.query('ROLLBACK');return res.status(404).json({error:'assessment_attempt_not_available'});}
   const exam=a.rows[0];
   if(exam.ends_at&&Date.parse(exam.ends_at)<=Date.now()){await client.query('ROLLBACK');return res.status(409).json({error:'assessment_closed'});}
@@ -618,6 +797,7 @@ app.post('/api/student/assessments/:id/email-result',auth,allow('student'),async
    JOIN users u ON u.id=z.student_id AND u.school_id=z.school_id AND u.role='student' AND u.is_active=true
    JOIN schools s ON s.id=z.school_id
    JOIN assessment_email_releases er ON er.assessment_id=a.id AND er.school_id=a.school_id AND er.approved=true
+   JOIN assessment_audience aa ON aa.assessment_id=a.id AND aa.school_id=z.school_id AND aa.academic_year=z.academic_year AND aa.student_id=z.student_id
    WHERE z.teacher_approved=true AND a.id=$1 AND z.student_id=$2 AND z.school_id=$3 AND a.assessment_type IN ('midterm','final')`,
    [req.params.id,req.user.sub,req.user.school_id]);
   if(!found.rowCount){await client.query('ROLLBACK');return res.status(404).json({error:'approved_result_not_found'});}
@@ -648,7 +828,7 @@ app.post('/api/student/assessments/:id/email-result',auth,allow('student'),async
  }catch(e){await q("UPDATE assessment_email_delivery_logs SET status='failed',failure_code='provider_request_error' WHERE id=$1",[logId]);res.status(502).json({error:'email_delivery_failed'});}
 });
 app.get('/api/student/assessment-results',auth,allow('student'),async(req,res)=>{
- const r=await q(`SELECT z.id,z.academic_year,z.score,z.max_score,z.result_source,z.feedback,z.recorded_at,a.assessment_type,a.period_label,a.term,a.title,b.title AS book_title FROM assessment_results z JOIN assessments a ON a.id=z.assessment_id AND a.school_id=z.school_id AND a.academic_year=z.academic_year JOIN books b ON b.id=a.book_id AND b.school_id=a.school_id WHERE z.school_id=$1 AND z.student_id=$2 AND z.teacher_approved IS TRUE ORDER BY z.academic_year DESC,z.recorded_at DESC`,[req.user.school_id,req.user.sub]);
+ const r=await q(`SELECT z.id,z.academic_year,z.score,z.max_score,z.result_source,z.feedback,z.recorded_at,a.assessment_type,a.period_label,a.term,a.title,b.title AS book_title FROM assessment_results z JOIN assessments a ON a.id=z.assessment_id AND a.school_id=z.school_id AND a.academic_year=z.academic_year JOIN assessment_audience aa ON aa.assessment_id=a.id AND aa.school_id=z.school_id AND aa.academic_year=z.academic_year AND aa.student_id=z.student_id JOIN books b ON b.id=a.book_id AND b.school_id=a.school_id WHERE z.school_id=$1 AND z.student_id=$2 AND z.teacher_approved IS TRUE ORDER BY z.academic_year DESC,z.recorded_at DESC`,[req.user.school_id,req.user.sub]);
  res.json(r.rows);
 });
 

@@ -52,11 +52,11 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     const schoolA = await addSchool('Integration School A ' + randomUUID());
     const assessmentTables = await pool.query(
       "SELECT table_name FROM information_schema.tables WHERE table_schema='public' AND table_name = ANY($1::text[])",
-      [['assessments','assessment_questions','assessment_attempts','assessment_answers','assessment_results','assessment_email_releases','assessment_email_delivery_logs']]
+      [['assessments','assessment_questions','assessment_attempts','assessment_answers','assessment_results','assessment_email_releases','assessment_email_delivery_logs','assessment_audience']]
     );
     assert.deepEqual(
       assessmentTables.rows.map(x => x.table_name).sort(),
-      ['assessment_answers','assessment_attempts','assessment_email_delivery_logs','assessment_email_releases','assessment_questions','assessment_results','assessments'].sort(),
+      ['assessment_answers','assessment_attempts','assessment_audience','assessment_email_delivery_logs','assessment_email_releases','assessment_questions','assessment_results','assessments'].sort(),
       'assessment schema creates separate assessment, question, attempt, answer and result records'
     );
     const assessmentScopeConstraints = await pool.query(
@@ -179,7 +179,8 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     assert.equal(conversionPreview.status, 200, 'platform developer can preview conversion');
     assert.equal(conversionPreview.data.can_convert, true);
     assert.deepEqual(conversionPreview.data.counts, {
-      active_enrollments: 1, active_assignment_mappings: 1, books: 1, current_year_lessons: 1, unmatched_current_year_lessons: 0
+      active_stages: 1, active_grades: 2, active_enrollments: 1, active_assignment_mappings: 1,
+      books: 1, current_year_lessons: 1, unmatched_current_year_lessons: 0
     });
     const converted = await request('/api/schools/' + conversionSchoolId + '/convert', platformAdmin, 'POST', {
       target_type: 'annex', expected_preview: conversionPreview.data
@@ -561,6 +562,15 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     assert.equal(historicalAssessmentReport.status, 200, 'historical assessment report remains accessible to its school');
     assert.equal(historicalAssessmentReport.data.students.find(x => x.student_id === studentA.id).score, '82.00',
       'historical score remains linked to the completed enrollment year after student promotion');
+    assert.equal((await request('/api/student/assessments/' + historicalReportAssessment, studentA)).status, 200,
+      'student can reopen a historical closed assessment after the school year advances');
+    assert.equal((await request('/api/student/assessments', studentA)).data.some(x => x.id === historicalReportAssessment), true,
+      'student assessment list includes historical assessments in the frozen audience');
+    const historicalTeacherResults = await request('/api/teacher/assessments/' + historicalReportAssessment + '/results', teacherA);
+    assert.equal(historicalTeacherResults.status, 200,
+      'teacher can review a historical assessment after the school year advances');
+    assert.ok(historicalTeacherResults.data.students.some(x => x.student_id === studentA.id),
+      'historical teacher result roster uses the frozen audience');
 
     // Result-email release is per-assessment, admin-only, and never exposes or stores
     // the recipient address. Use a closed historical final result so this test
@@ -869,6 +879,16 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     const lessonA = await addLesson(schoolA, teacherA.id, assignmentA, bookA, 'A', 'Section A lesson');
     const lessonB = await addLesson(schoolA, teacherA.id, assignmentA, bookA, 'B', 'Section B lesson');
     const lessonC = await addLesson(schoolB, teacherB.id, assignmentB, bookB, 'A', 'School B lesson');
+    const lessonWithNote = await addLesson(schoolA, teacherA.id, assignmentA, bookA, 'C', 'Lesson protected by teacher note');
+    await pool.query(
+      "INSERT INTO teacher_lesson_notes(session_id,teacher_id,visibility,content) VALUES($1,$2,'private','Keep this teacher note')",
+      [lessonWithNote, teacherA.id]
+    );
+    const lessonWithWhiteboard = await addLesson(schoolA, teacherA.id, assignmentA, bookA, 'D', 'Lesson protected by whiteboard');
+    await pool.query(
+      "INSERT INTO whiteboard_pages(session_id,page_number,elements) VALUES($1,1,$2::jsonb)",
+      [lessonWithWhiteboard, JSON.stringify([{ type: 'text', text: 'Keep this whiteboard content' }])]
+    );
     await pool.query("INSERT INTO teacher_assignment_grades(assignment_id,grade,section,book_id,status,academic_year) VALUES($1,'Grade 6','A',$2,'active','2026-2027')", [assignmentA, bookA]);
     const oldYearLesson = (await pool.query("INSERT INTO teacher_lesson_sessions(school_id,teacher_id,assignment_id,grade,section,book_id,title,lesson_title,status,lesson_content,academic_year) VALUES($1,$2,$3,'Grade 6','A',$4,'Old year lesson','Old year lesson','published','This belongs to the previous academic year','2026-2027') RETURNING id", [schoolA, teacherA.id, assignmentA, bookA])).rows[0].id;
     const oldYearConversation = (await pool.query(
@@ -1010,6 +1030,26 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     );
     assert.deepEqual(schoolRecordsAfterDelete.rows, schoolRecordsBeforeDelete.rows,
       'school hard-delete attempt preserves tenant users, books, and lessons');
+
+    const unauthorizedRetirementPreview = await request('/api/schools/' + schoolA + '/retirement-preview', schoolAdminA, 'POST', {});
+    assert.equal(unauthorizedRetirementPreview.status, 403,
+      'only a platform administrator can inspect a school retirement inventory');
+    const retirementPreview = await request('/api/schools/' + schoolA + '/retirement-preview', platformAdmin, 'POST', {});
+    assert.equal(retirementPreview.status, 200, 'platform administrator can inspect a read-only school retirement inventory');
+    assert.equal(retirementPreview.data.preview_only, true, 'retirement preview is explicitly read-only');
+    assert.ok(retirementPreview.data.fingerprint, 'preview includes a fingerprint for a later confirmation flow');
+    assert.ok(retirementPreview.data.counts.accounts >= 6, 'preview counts retained school accounts');
+    assert.ok(retirementPreview.data.counts.books >= 1, 'preview counts school curriculum');
+    assert.ok(retirementPreview.data.counts.lesson_sessions >= 2, 'preview counts lesson sessions');
+    assert.ok(retirementPreview.data.counts.assessments >= 1, 'preview counts historical assessment records');
+    const schoolAfterRetirementPreview = await pool.query(
+      'SELECT name,status FROM schools WHERE id=$1',
+      [schoolA]
+    );
+    assert.equal(schoolAfterRetirementPreview.rows[0].status, 'active',
+      'read-only retirement preview does not suspend or otherwise change the school');
+    assert.equal(schoolAfterRetirementPreview.rows[0].name.startsWith('Integration School A '), true,
+      'read-only retirement preview does not redact the school identity');
 
     const homeworkA = await request('/api/teacher/lessons/' + lessonA + '/homework', teacherA, 'POST', {
       title: 'Section A homework', instructions: 'Answer the question', status: 'published',
@@ -1195,6 +1235,259 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     assert.equal(adminAssignments.status, 200);
     assert.equal(adminAssignments.data.find(x => x.grade_link_id === gradeA).grade_status, 'active',
       'admin assignment list reflects the restored active state');
+
+    // Published assessments keep their original audience after enrollment labels
+    // change; current enrollment must not grant access to outsiders.
+    const audienceStudent = await addUser(schoolA, 'Audience Snapshot Student ' + randomUUID(), 'student', 'Legacy Grade', 'Legacy Section');
+    await pool.query(
+      "INSERT INTO enrollments(school_id,student_id,grade,section,academic_year,status,stage_name) VALUES($1,$2,'Legacy Grade','Legacy Section','2027-2028','active','Legacy Stage')",
+      [schoolA, audienceStudent.id]
+    );
+    const audienceOnlineAssessment = (await pool.query(
+      "INSERT INTO assessments(school_id,academic_year,teacher_id,assignment_id,book_id,grade,section,assessment_type,title,delivery_mode,max_score,status) VALUES($1,'2027-2028',$2,$3,$4,'Legacy Grade','Legacy Section','monthly','Frozen audience online test','both',10,'published') RETURNING id",
+      [schoolA, teacherA.id, assignmentA, bookA]
+    )).rows[0].id;
+    const audiencePaperAssessment = (await pool.query(
+      "INSERT INTO assessments(school_id,academic_year,teacher_id,assignment_id,book_id,grade,section,assessment_type,title,delivery_mode,max_score,status) VALUES($1,'2027-2028',$2,$3,$4,'Legacy Grade','Legacy Section','midterm','Frozen audience paper test','paper',20,'published') RETURNING id",
+      [schoolA, teacherA.id, assignmentA, bookA]
+    )).rows[0].id;
+    const frozenAudience = await pool.query(
+      'SELECT grade_snapshot,section_snapshot,stage_name_snapshot FROM assessment_audience WHERE assessment_id=$1 AND student_id=$2',
+      [audienceOnlineAssessment, audienceStudent.id]
+    );
+    assert.deepEqual(
+      [frozenAudience.rows[0]?.grade_snapshot,frozenAudience.rows[0]?.section_snapshot,frozenAudience.rows[0]?.stage_name_snapshot],
+      ['Legacy Grade','Legacy Section','Legacy Stage'],
+      'publishing snapshots the exact student class and stage'
+    );
+    await pool.query(
+      "INSERT INTO assessment_questions(assessment_id,question_text,question_type,options,correct_answer,points,position) VALUES($1,'One plus one?','multiple_choice',jsonb_build_array('2','3'),'2',10,1)",
+      [audienceOnlineAssessment]
+    );
+    await pool.query(
+      "UPDATE enrollments SET grade='الوحدة الدراسية',section=NULL,stage_name='ملحق دراسي' WHERE school_id=$1 AND student_id=$2 AND academic_year='2027-2028'",
+      [schoolA, audienceStudent.id]
+    );
+    assert.equal((await request('/api/student/assessments', audienceStudent)).data.some(x => x.id === audienceOnlineAssessment), true,
+      'student retains access to the published test after current enrollment is converted');
+    assert.equal((await request('/api/student/assessments/' + audienceOnlineAssessment, audienceStudent)).status, 200,
+      'student can open the published test using the frozen audience');
+    assert.equal((await request('/api/student/assessments/' + audienceOnlineAssessment, studentB)).status, 404,
+      'a student outside the frozen audience cannot open the test');
+    const audienceAttempt = await request('/api/student/assessments/' + audienceOnlineAssessment + '/start', audienceStudent, 'POST');
+    assert.equal(audienceAttempt.status, 201, 'frozen audience member can start the test after enrollment conversion');
+    const audienceQuestion = (await pool.query('SELECT id FROM assessment_questions WHERE assessment_id=$1', [audienceOnlineAssessment])).rows[0].id;
+    const audienceSubmission = await request('/api/student/assessments/' + audienceOnlineAssessment + '/submit', audienceStudent, 'POST', {
+      attempt_id: audienceAttempt.data.attempt.id,
+      answers: [{ question_id: audienceQuestion, answer_text: '2' }]
+    });
+    assert.equal(audienceSubmission.status, 201, 'frozen audience member can submit after enrollment conversion');
+    const outsiderAudienceAttempt = (await pool.query(
+      "INSERT INTO assessment_attempts(assessment_id,school_id,academic_year,student_id,attempt_number,status,submitted_at) VALUES($1,$2,'2027-2028',$3,1,'submitted',now()) RETURNING id",
+      [audienceOnlineAssessment, schoolA, studentB.id]
+    )).rows[0].id;
+    const audienceAttemptsList = await request('/api/teacher/assessments/' + audienceOnlineAssessment + '/attempts', teacherA);
+    assert.equal(audienceAttemptsList.status, 200);
+    assert.deepEqual(audienceAttemptsList.data.map(x => x.student_id), [audienceStudent.id],
+      'teacher attempt list excludes students outside the frozen assessment audience');
+    assert.equal((await request('/api/teacher/assessments/attempts/' + outsiderAudienceAttempt + '/grade', teacherA, 'POST', {
+      score: 5, feedback: 'Must not grade a non-audience attempt'
+    })).status, 404, 'teacher cannot grade an attempt from outside the frozen audience');
+    const audienceTeacherResults = await request('/api/teacher/assessments/' + audienceOnlineAssessment + '/results', teacherA);
+    assert.equal(audienceTeacherResults.status, 200);
+    assert.ok(audienceTeacherResults.data.students.some(x => x.student_id === audienceStudent.id),
+      'teacher result roster uses the frozen audience');
+    assert.equal((await request('/api/teacher/assessments/' + audienceOnlineAssessment + '/results/' + audienceStudent.id + '/approve', teacherA, 'POST')).status, 200,
+      'teacher can approve a result after the student enrollment changes');
+    const audiencePaper = await request('/api/teacher/assessments/' + audiencePaperAssessment + '/paper-results', teacherA, 'POST', {
+      results: [{ student_id: audienceStudent.id, score: 18, feedback: 'Frozen audience paper result' }]
+    });
+    assert.equal(audiencePaper.status, 200, 'teacher can enter paper results for a frozen audience member');
+    const audienceReport = await request('/api/admin/assessments/' + audienceOnlineAssessment + '/report', schoolAdminA);
+    assert.equal(audienceReport.status, 200);
+    assert.equal(audienceReport.data.students.some(x => x.student_id === audienceStudent.id), true,
+      'assessment report retains the original audience after enrollment conversion');
+    const audienceAnnual = await request('/api/admin/annual-grade-report?academic_year=2027-2028&grade=Legacy%20Grade&section=Legacy%20Section', schoolAdminA);
+    assert.equal(audienceAnnual.status, 200);
+    assert.equal(audienceAnnual.data.rows.some(x => x.student_id === audienceStudent.id && x.monthly_exam_count === 1),
+      true, 'annual report groups results by the original audience class');
+    assert.equal((await request('/api/student/assessment-results', audienceStudent)).data.some(x => x.academic_year === '2027-2028'),
+      true, 'student can still review approved historical results after enrollment conversion');
+    const audienceExcelResponse = await fetch(base + '/api/admin/export/students.xlsx?academic_year=2027-2028', {
+      headers: { authorization: 'Bearer ' + token(schoolAdminA) }
+    });
+    assert.equal(audienceExcelResponse.status, 200, 'school admin can export the frozen historical audience');
+    const audienceExcelBytes = Buffer.from(await audienceExcelResponse.arrayBuffer());
+    const firstSheetNameLength = audienceExcelBytes.readUInt16LE(26);
+    const firstSheetExtraLength = audienceExcelBytes.readUInt16LE(28);
+    const firstSheetDataStart = 30 + firstSheetNameLength + firstSheetExtraLength;
+    const firstSheetDataLength = audienceExcelBytes.readUInt32LE(22);
+    const firstSheetXml = audienceExcelBytes.subarray(firstSheetDataStart, firstSheetDataStart + firstSheetDataLength).toString('utf8');
+    const audienceStudentName = (await pool.query('SELECT full_name FROM users WHERE id=$1', [audienceStudent.id])).rows[0].full_name;
+    assert.ok(firstSheetXml.includes(audienceStudentName), 'Excel student roster includes a student whose current enrollment was converted');
+    assert.ok(firstSheetXml.includes('الوحدة الدراسية'), 'Excel student roster shows the current enrollment grade');
+    assert.ok(!firstSheetXml.includes('Legacy Grade'), 'Excel student roster does not duplicate the student under a historical audience grade');
+    assert.equal(firstSheetXml.split(audienceStudentName).length - 1, 1, 'Excel student roster lists the student only once');
+    assert.ok(audienceExcelBytes.toString('utf8').includes('Legacy Grade'), 'historical grade snapshots remain in the assessment report worksheets');
+
+    const retirementLessonFixture = (await pool.query(
+      "INSERT INTO teacher_lesson_sessions(school_id,teacher_id,assignment_id,grade,section,book_id,title,lesson_title,status,academic_year) VALUES($1,$2,$3,'Grade 6','A',$4,'Retirement fixture','Disposable lesson','draft','2026-2027') RETURNING id",
+      [schoolA, teacherA.id, assignmentA, bookA]
+    )).rows[0].id;
+    await pool.query(
+      "INSERT INTO lesson_homework(school_id,lesson_id,assignment_id,teacher_id,title,status) VALUES($1,$2,$3,$4,'Disposable retirement homework','draft')",
+      [schoolA, retirementLessonFixture, assignmentA, teacherA.id]
+    );
+    // Hold the same school-row and school-owned enrollment-row locks used by
+    // retirement on connection A. A real concurrent write for school B on
+    // connection B must complete while those locks are still held.
+    const retirementLockConnection = await pool.connect();
+    const otherSchoolWriteConnection = await pool.connect();
+    try {
+      await retirementLockConnection.query('BEGIN');
+      await retirementLockConnection.query('SELECT id FROM schools WHERE id=$1 FOR UPDATE', [schoolA]);
+      await retirementLockConnection.query(
+        'SELECT ctid FROM enrollments WHERE school_id=$1 FOR UPDATE',
+        [schoolA]
+      );
+      const concurrentWrite = otherSchoolWriteConnection.query(
+        "INSERT INTO enrollments(school_id,student_id,grade,section,academic_year,status) VALUES($1,$2,'Concurrent Lock Probe','B','2098-2099','completed')",
+        [schoolB, studentB.id]
+      );
+      const writeOutcome = await Promise.race([
+        concurrentWrite.then(() => 'completed'),
+        new Promise(resolve => setTimeout(() => resolve('blocked'), 2000))
+      ]);
+      assert.equal(writeOutcome, 'completed',
+        'a concurrent write to another school completes while retirement holds school-scoped row locks');
+      await retirementLockConnection.query('ROLLBACK');
+      await otherSchoolWriteConnection.query(
+        "DELETE FROM enrollments WHERE school_id=$1 AND student_id=$2 AND academic_year='2098-2099' AND grade='Concurrent Lock Probe'",
+        [schoolB, studentB.id]
+      );
+    } catch (error) {
+      await retirementLockConnection.query('ROLLBACK').catch(() => {});
+      await otherSchoolWriteConnection.query(
+        "DELETE FROM enrollments WHERE school_id=$1 AND student_id=$2 AND academic_year='2098-2099' AND grade='Concurrent Lock Probe'",
+        [schoolB, studentB.id]
+      ).catch(() => {});
+      throw error;
+    } finally {
+      retirementLockConnection.release();
+      otherSchoolWriteConnection.release();
+    }
+    const retirementPreviewBeforeExecute = await request('/api/schools/' + schoolA + '/retirement-preview', platformAdmin, 'POST', {});
+    assert.equal(retirementPreviewBeforeExecute.status, 200);
+    assert.ok(retirementPreviewBeforeExecute.data.counts.removable_homework >= 1,
+      'preview identifies homework without submissions as removable');
+    const expectedRemovableLessons = await pool.query(
+      `SELECT COUNT(*)::int AS count FROM teacher_lesson_sessions ls
+       WHERE ls.school_id=$1
+       AND NOT EXISTS(SELECT 1 FROM lesson_conversations c WHERE c.lesson_id=ls.id)
+       AND NOT EXISTS(SELECT 1 FROM lesson_homework h JOIN homework_submissions hs ON hs.homework_id=h.id WHERE h.lesson_id=ls.id)
+       AND NOT EXISTS(SELECT 1 FROM teacher_lesson_notes n WHERE n.session_id=ls.id)
+       AND NOT EXISTS(SELECT 1 FROM whiteboard_pages wp WHERE wp.session_id=ls.id)`,
+      [schoolA]
+    );
+    assert.equal(retirementPreviewBeforeExecute.data.counts.removable_lessons, expectedRemovableLessons.rows[0].count,
+      'preview excludes lessons with teacher notes or whiteboard pages from removable lessons');
+    assert.ok(retirementPreviewBeforeExecute.data.counts.lesson_notes >= 1,
+      'preview inventories teacher lesson notes');
+    assert.ok(retirementPreviewBeforeExecute.data.counts.whiteboard_pages >= 1,
+      'preview inventories whiteboard pages');
+    const unauthorizedRetirementExecute = await request('/api/schools/' + schoolA + '/retirement-execute', schoolAdminA, 'POST', {
+      fingerprint: retirementPreviewBeforeExecute.data.fingerprint,
+      confirm_school_name: retirementPreviewBeforeExecute.data.name
+    });
+    assert.equal(unauthorizedRetirementExecute.status, 403,
+      'only platform administrators can execute school content retirement');
+    const fingerprintFixture = (await pool.query(
+      'SELECT id,stage_name FROM enrollments WHERE school_id=$1 ORDER BY id LIMIT 1',
+      [schoolA]
+    )).rows[0];
+    assert.ok(fingerprintFixture, 'school has an enrollment row for snapshot fingerprint testing');
+    await pool.query(
+      "UPDATE enrollments SET stage_name=COALESCE(stage_name,'') || ' changed' WHERE id=$1",
+      [fingerprintFixture.id]
+    );
+    const sameCountChangedDataExecute = await request('/api/schools/' + schoolA + '/retirement-execute', platformAdmin, 'POST', {
+      fingerprint: retirementPreviewBeforeExecute.data.fingerprint,
+      confirm_school_name: retirementPreviewBeforeExecute.data.name
+    });
+    assert.equal(sameCountChangedDataExecute.status, 409,
+      'retirement rejects same-count content changes after the preview snapshot');
+    await pool.query('UPDATE enrollments SET stage_name=$2 WHERE id=$1',
+      [fingerprintFixture.id, fingerprintFixture.stage_name]);
+    const staleRetirementExecute = await request('/api/schools/' + schoolA + '/retirement-execute', platformAdmin, 'POST', {
+      fingerprint: 'stale-fingerprint',
+      confirm_school_name: retirementPreviewBeforeExecute.data.name
+    });
+    assert.equal(staleRetirementExecute.status, 409,
+      'retirement refuses to run when data changed after preview');
+    const wrongNameRetirementExecute = await request('/api/schools/' + schoolA + '/retirement-execute', platformAdmin, 'POST', {
+      fingerprint: retirementPreviewBeforeExecute.data.fingerprint,
+      confirm_school_name: 'Not the school name'
+    });
+    assert.equal(wrongNameRetirementExecute.status, 400,
+      'retirement requires exact school-name confirmation');
+    const retirementPreviewFinal = await request('/api/schools/' + schoolA + '/retirement-preview', platformAdmin, 'POST', {});
+    const schoolBBeforeRetirement = await pool.query(
+      'SELECT s.status,(SELECT COUNT(*)::int FROM users u WHERE u.school_id=s.id) AS accounts,(SELECT COUNT(*)::int FROM users u WHERE u.school_id=s.id AND u.is_active=true) AS active_accounts FROM schools s WHERE s.id=$1',
+      [schoolB]
+    );
+    const retirementExecute = await request('/api/schools/' + schoolA + '/retirement-execute', platformAdmin, 'POST', {
+      fingerprint: retirementPreviewFinal.data.fingerprint,
+      confirm_school_name: retirementPreviewFinal.data.name
+    });
+    assert.equal(retirementExecute.status, 200, 'confirmed school content retirement succeeds transactionally');
+    assert.equal(retirementExecute.data.school_and_accounts_preserved, true,
+      'retirement preserves the school row and account rows');
+    assert.equal(retirementExecute.data.status, 'suspended', 'retirement suspends the school');
+    assert.ok(retirementExecute.data.removed.homework_without_submissions >= 1,
+      'retirement removes homework that has no student submissions');
+    assert.ok(retirementExecute.data.removed.lessons_without_history >= 1,
+      'retirement removes lessons without protected conversation or submitted-homework history');
+    assert.ok(retirementExecute.data.retained.accounts_retained >= 6,
+      'retirement retains all school accounts');
+    assert.ok(retirementExecute.data.retained.assessments_retained >= 1,
+      'retirement retains assessments');
+    assert.ok(retirementExecute.data.retained.attempts_retained >= 1,
+      'retirement retains assessment attempts');
+    assert.ok(retirementExecute.data.retained.results_retained >= 1,
+      'retirement retains assessment results');
+    assert.ok(retirementExecute.data.retained.assessment_audience_retained >= 1,
+      'retirement retains frozen assessment audience history');
+    assert.ok(retirementExecute.data.retained.lesson_notes_retained >= 1,
+      'retirement reports retained teacher lesson notes');
+    assert.ok(retirementExecute.data.retained.whiteboard_pages_retained >= 1,
+      'retirement reports retained whiteboard pages');
+    const protectedLessonRows = await pool.query(
+      `SELECT ls.id,COUNT(DISTINCT n.id)::int AS note_count,COUNT(DISTINCT wp.id)::int AS page_count
+       FROM teacher_lesson_sessions ls
+       LEFT JOIN teacher_lesson_notes n ON n.session_id=ls.id
+       LEFT JOIN whiteboard_pages wp ON wp.session_id=ls.id
+       WHERE ls.id=ANY($1::uuid[])
+       GROUP BY ls.id`,
+      [[lessonWithNote, lessonWithWhiteboard]]
+    );
+    assert.equal(protectedLessonRows.rowCount, 2,
+      'retirement preserves both lesson sessions that contain protected lesson content');
+    assert.equal(protectedLessonRows.rows.find(x => x.id === lessonWithNote)?.note_count, 1,
+      'retirement preserves the teacher note and its lesson session');
+    assert.equal(protectedLessonRows.rows.find(x => x.id === lessonWithWhiteboard)?.page_count, 1,
+      'retirement preserves the whiteboard page and its lesson session');
+    const schoolAAfterRetirement = await pool.query(
+      'SELECT s.status,(SELECT COUNT(*)::int FROM users u WHERE u.school_id=s.id) AS accounts,(SELECT COUNT(*)::int FROM users u WHERE u.school_id=s.id AND u.is_active=true) AS active_accounts FROM schools s WHERE s.id=$1',
+      [schoolA]
+    );
+    assert.deepEqual(schoolAAfterRetirement.rows[0], {status:'suspended',accounts:retirementPreviewFinal.data.counts.accounts,active_accounts:0},
+      'retirement suspends the school and disables, but does not delete, all its accounts');
+    const schoolBAfterRetirement = await pool.query(
+      'SELECT s.status,(SELECT COUNT(*)::int FROM users u WHERE u.school_id=s.id) AS accounts,(SELECT COUNT(*)::int FROM users u WHERE u.school_id=s.id AND u.is_active=true) AS active_accounts FROM schools s WHERE s.id=$1',
+      [schoolB]
+    );
+    assert.deepEqual(schoolBAfterRetirement.rows, schoolBBeforeRetirement.rows,
+      'retirement does not change another school or its accounts');
   } finally {
     if (enrollmentFailureTrigger && enrollmentFailureFunction) {
       await pool.query(`DROP TRIGGER IF EXISTS ${enrollmentFailureTrigger} ON enrollments`).catch(() => {});
