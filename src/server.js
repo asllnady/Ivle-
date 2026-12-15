@@ -37,8 +37,10 @@ const sameSchool=(req,res,next)=>{if(req.user.role==='super_admin'||req.params.s
 app.get('/api/admin/assessments',auth,allow('school_admin'),async(req,res)=>{
  const year=String(req.query.academic_year||'').trim();
  const type=String(req.query.assessment_type||'').trim();
+ const termId=String(req.query.academic_term_id||'').trim();
  if(year&&!/^\d{4}-\d{4}$/.test(year))return res.status(400).json({error:'invalid_academic_year'});
  if(type&&!['monthly','midterm','final'].includes(type))return res.status(400).json({error:'invalid_assessment_type'});
+ if(termId&&!/^[0-9a-f-]{36}$/i.test(termId))return res.status(400).json({error:'invalid_academic_term_id'});
  const current=await q('SELECT academic_year FROM school_academic_year_settings WHERE school_id=$1',[req.user.school_id]);
  const selectedYear=year||current.rows[0]?.academic_year||'2026-2027';
  const rows=await q(`SELECT a.id,a.academic_year,a.assessment_type,a.period_label,a.term,a.title,a.grade,a.section,a.max_score,a.delivery_mode,a.status,a.created_at,b.title AS book_title,u.full_name AS teacher_name,
@@ -48,8 +50,8 @@ app.get('/api/admin/assessments',auth,allow('school_admin'),async(req,res)=>{
  COALESCE(er.approved,false) AS email_release_approved,er.approved_at AS email_release_approved_at
  FROM assessments a JOIN books b ON b.id=a.book_id AND b.school_id=a.school_id LEFT JOIN school_grade_levels g ON g.id=a.grade_level_id AND g.school_id=a.school_id LEFT JOIN school_academic_stages st ON st.id=g.stage_id AND st.school_id=g.school_id JOIN users u ON u.id=a.teacher_id AND u.school_id=a.school_id
  LEFT JOIN assessment_email_releases er ON er.assessment_id=a.id AND er.school_id=a.school_id
- WHERE a.school_id=$1 AND a.academic_year=$2 AND ($3='' OR a.assessment_type=$3)
- ORDER BY a.created_at DESC`,[req.user.school_id,selectedYear,type]);
+ WHERE a.school_id=$1 AND a.academic_year=$2 AND ($3='' OR a.assessment_type=$3) AND ($4='' OR a.academic_term_id=$4::uuid)
+ ORDER BY a.created_at DESC`,[req.user.school_id,selectedYear,type,termId]);
  res.json(rows.rows);
 });
 app.put('/api/admin/assessments/:id/email-release',auth,allow('school_admin'),async(req,res)=>{
