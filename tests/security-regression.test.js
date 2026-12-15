@@ -61,12 +61,16 @@ test('teacher lesson, schedule and homework operations are restricted to the sch
 });
 
 
-test('teacher curriculum and unit creation require a current-year assignment', () => {
+test('teacher curriculum updates require a current-year assignment', () => {
   const currentYearJoin = 'JOIN school_academic_year_settings ay ON ay.school_id=ta.school_id AND ay.academic_year=ag.academic_year';
-  for (const [method, path] of [
-    ['put', '/api/teacher/curriculum'],
-    ['post', '/api/teacher/assignments/:id/units']
-  ]) assert.ok(route(method, path).includes(currentYearJoin), `current-year assignment scope missing in ${method.toUpperCase()} ${path}`);
+  assert.ok(route('put', '/api/teacher/curriculum').includes(currentYearJoin));
+});
+
+test('teacher unit creation is disabled while legacy units remain readable', () => {
+  const line = route('post', '/api/teacher/assignments/:id/units');
+  assert.match(line, /auth,allow\('teacher'\)/);
+  assert.match(line, /res\.status\(410\)/);
+  assert.match(line, /units_are_legacy_read_only/);
 });
 
 test('legacy AI endpoints and school-admin unit mutation routes stay disabled', () => {
@@ -83,17 +87,9 @@ test('legacy AI endpoints and school-admin unit mutation routes stay disabled', 
   }
 });
 
-test('only the assigned teacher can create units for the exact grade and section', () => {
+test('teachers can no longer create standalone units', () => {
   const line = route('post', '/api/teacher/assignments/:id/units');
-  assert.match(line, /auth,allow\('teacher'\)/);
-  for (const condition of [
-    'ta.school_id=$2',
-    'ta.teacher_id=$3',
-    "ta.status='active'",
-    "ag.status='active'",
-    'ag.grade=$4',
-    'ag.section IS NOT DISTINCT FROM $5'
-  ]) assert.ok(line.includes(condition), `teacher unit scope missing: ${condition}`);
+  assert.match(line, /res\.status\(410\)/);
 });
 
 test('student lesson reads require active enrollment and active exact assignment', () => {

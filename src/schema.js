@@ -119,6 +119,12 @@ ALTER TABLE books ADD COLUMN IF NOT EXISTS school_id uuid REFERENCES schools(id)
 ALTER TABLE teacher_assignment_grades ADD COLUMN IF NOT EXISTS section text;
 ALTER TABLE teacher_lesson_sessions ADD COLUMN IF NOT EXISTS section text;
 ALTER TABLE teacher_lesson_sessions ADD COLUMN IF NOT EXISTS lesson_content text NOT NULL DEFAULT '';
+ALTER TABLE teacher_lesson_sessions ADD COLUMN IF NOT EXISTS lesson_description text NOT NULL DEFAULT '';
+-- Preserve legacy unit labels as descriptive lesson metadata without deleting unit records.
+UPDATE teacher_lesson_sessions s
+SET lesson_description=concat_ws(' — ','الوحدة ' || u.unit_number::text,u.title)
+FROM units u
+WHERE s.unit_id=u.id AND COALESCE(s.lesson_description,'')='';
 -- Direct teacher/student lesson messaging and per-assignment lesson schedule.
 CREATE TABLE IF NOT EXISTS lesson_conversations (
  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),

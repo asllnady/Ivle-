@@ -53,7 +53,9 @@ try {
  VALUES($1,$2,$3,$4,'Grade 1','A',$5,$6,'Lesson 1')`,[id.session,id.school,id.teacher,id.assignment,id.book,id.unit]);
 
  // Rehearse the standalone audience migration against the current main-branch
- // schema, before the PR's full schema migration adds the same objects.
+ // schema, before the PR's full schema migration adds the same objects. Keep the
+ // live publication trigger out of this historical-backfill fixture; it is tested below.
+ await client.query('DROP TRIGGER IF EXISTS trg_snapshot_assessment_audience ON assessments');
  await client.query(`INSERT INTO assessments(
   id,school_id,academic_year,teacher_id,assignment_id,book_id,grade,section,
   assessment_type,title,status
