@@ -205,9 +205,27 @@ async function getSchoolRetirementInventory(client,schoolId){
    'assessment_email_releases',(SELECT COUNT(*)::int FROM assessment_email_releases er WHERE er.school_id=s.id),
    'assessment_email_delivery_logs',(SELECT COUNT(*)::int FROM assessment_email_delivery_logs dl WHERE dl.school_id=s.id),
    'removable_homework',(SELECT COUNT(*)::int FROM lesson_homework h WHERE h.school_id=s.id AND NOT EXISTS(SELECT 1 FROM homework_submissions hs WHERE hs.homework_id=h.id)),
-   'removable_lessons',(SELECT COUNT(*)::int FROM teacher_lesson_sessions ls WHERE ls.school_id=s.id AND NOT EXISTS(SELECT 1 FROM lesson_conversations c WHERE c.lesson_id=ls.id) AND NOT EXISTS(SELECT 1 FROM lesson_homework h JOIN homework_submissions hs ON hs.homework_id=h.id WHERE h.lesson_id=ls.id)),
-   'removable_assignments',(SELECT COUNT(*)::int FROM teacher_assignments ta WHERE ta.school_id=s.id AND NOT EXISTS(SELECT 1 FROM assessments a WHERE a.assignment_id=ta.id) AND NOT EXISTS(SELECT 1 FROM teacher_lesson_sessions ls WHERE ls.assignment_id=ta.id AND (EXISTS(SELECT 1 FROM lesson_conversations c WHERE c.lesson_id=ls.id) OR EXISTS(SELECT 1 FROM lesson_homework h JOIN homework_submissions hs ON hs.homework_id=h.id WHERE h.lesson_id=ls.id)))),
-   'removable_books',(SELECT COUNT(*)::int FROM books b WHERE b.school_id=s.id AND NOT EXISTS(SELECT 1 FROM assessments a WHERE a.book_id=b.id) AND NOT EXISTS(SELECT 1 FROM teacher_lesson_sessions ls WHERE ls.book_id=b.id AND (EXISTS(SELECT 1 FROM lesson_conversations c WHERE c.lesson_id=ls.id) OR EXISTS(SELECT 1 FROM lesson_homework h JOIN homework_submissions hs ON hs.homework_id=h.id WHERE h.lesson_id=ls.id)))),
+   'removable_lessons',(SELECT COUNT(*)::int FROM teacher_lesson_sessions ls WHERE ls.school_id=s.id
+    AND NOT EXISTS(SELECT 1 FROM lesson_conversations c WHERE c.lesson_id=ls.id)
+    AND NOT EXISTS(SELECT 1 FROM lesson_homework h JOIN homework_submissions hs ON hs.homework_id=h.id WHERE h.lesson_id=ls.id)
+    AND NOT EXISTS(SELECT 1 FROM teacher_lesson_notes n WHERE n.session_id=ls.id)
+    AND NOT EXISTS(SELECT 1 FROM whiteboard_pages wp WHERE wp.session_id=ls.id)),
+   'removable_assignments',(SELECT COUNT(*)::int FROM teacher_assignments ta WHERE ta.school_id=s.id
+    AND NOT EXISTS(SELECT 1 FROM assessments a WHERE a.assignment_id=ta.id)
+    AND NOT EXISTS(SELECT 1 FROM teacher_lesson_sessions ls WHERE ls.assignment_id=ta.id AND (
+     EXISTS(SELECT 1 FROM lesson_conversations c WHERE c.lesson_id=ls.id)
+     OR EXISTS(SELECT 1 FROM lesson_homework h JOIN homework_submissions hs ON hs.homework_id=h.id WHERE h.lesson_id=ls.id)
+     OR EXISTS(SELECT 1 FROM teacher_lesson_notes n WHERE n.session_id=ls.id)
+     OR EXISTS(SELECT 1 FROM whiteboard_pages wp WHERE wp.session_id=ls.id)
+    ))),
+   'removable_books',(SELECT COUNT(*)::int FROM books b WHERE b.school_id=s.id
+    AND NOT EXISTS(SELECT 1 FROM assessments a WHERE a.book_id=b.id)
+    AND NOT EXISTS(SELECT 1 FROM teacher_lesson_sessions ls WHERE ls.book_id=b.id AND (
+     EXISTS(SELECT 1 FROM lesson_conversations c WHERE c.lesson_id=ls.id)
+     OR EXISTS(SELECT 1 FROM lesson_homework h JOIN homework_submissions hs ON hs.homework_id=h.id WHERE h.lesson_id=ls.id)
+     OR EXISTS(SELECT 1 FROM teacher_lesson_notes n WHERE n.session_id=ls.id)
+     OR EXISTS(SELECT 1 FROM whiteboard_pages wp WHERE wp.session_id=ls.id)
+    ))),
    'removable_schedules',(SELECT COUNT(*)::int FROM lesson_schedule sc WHERE sc.school_id=s.id),
    'removable_curriculum_settings',(SELECT COUNT(*)::int FROM school_curriculum_settings cs WHERE cs.school_id=s.id),
    'removable_teacher_book_assignments',(SELECT COUNT(*)::int FROM teacher_book_assignments tba WHERE tba.school_id=s.id)
@@ -258,7 +276,11 @@ app.post('/api/schools/:id/retirement-execute',auth,allow('super_admin'),async(r
   await run('curriculum_settings','DELETE FROM school_curriculum_settings WHERE school_id=$1');
   await run('teacher_book_assignments','DELETE FROM teacher_book_assignments WHERE school_id=$1');
   await run('homework_without_submissions',`DELETE FROM lesson_homework h WHERE h.school_id=$1 AND NOT EXISTS(SELECT 1 FROM homework_submissions hs WHERE hs.homework_id=h.id)`);
-  await run('lessons_without_history',`DELETE FROM teacher_lesson_sessions ls WHERE ls.school_id=$1 AND NOT EXISTS(SELECT 1 FROM lesson_conversations c WHERE c.lesson_id=ls.id) AND NOT EXISTS(SELECT 1 FROM lesson_homework h WHERE h.lesson_id=ls.id)`);
+  await run('lessons_without_history',`DELETE FROM teacher_lesson_sessions ls WHERE ls.school_id=$1
+   AND NOT EXISTS(SELECT 1 FROM lesson_conversations c WHERE c.lesson_id=ls.id)
+   AND NOT EXISTS(SELECT 1 FROM lesson_homework h WHERE h.lesson_id=ls.id)
+   AND NOT EXISTS(SELECT 1 FROM teacher_lesson_notes n WHERE n.session_id=ls.id)
+   AND NOT EXISTS(SELECT 1 FROM whiteboard_pages wp WHERE wp.session_id=ls.id)`);
   await run('assignments_without_history',`DELETE FROM teacher_assignments ta WHERE ta.school_id=$1 AND NOT EXISTS(SELECT 1 FROM assessments a WHERE a.assignment_id=ta.id) AND NOT EXISTS(SELECT 1 FROM teacher_lesson_sessions ls WHERE ls.assignment_id=ta.id)`);
   await run('books_without_history',`DELETE FROM books b WHERE b.school_id=$1 AND NOT EXISTS(SELECT 1 FROM assessments a WHERE a.book_id=b.id) AND NOT EXISTS(SELECT 1 FROM teacher_lesson_sessions ls WHERE ls.book_id=b.id)`);
   const deactivated=await client.query('UPDATE users SET is_active=false WHERE school_id=$1 AND is_active=true',[school.id]);
@@ -270,6 +292,8 @@ app.post('/api/schools/:id/retirement-execute',auth,allow('super_admin'),async(r
    (SELECT COUNT(*)::int FROM enrollments WHERE school_id=$1) AS enrollments_retained,
    (SELECT COUNT(*)::int FROM student_questions WHERE school_id=$1) AS student_questions_retained,
    (SELECT COUNT(*)::int FROM lesson_conversations WHERE school_id=$1) AS conversations_retained,
+   (SELECT COUNT(*)::int FROM teacher_lesson_notes n JOIN teacher_lesson_sessions ls ON ls.id=n.session_id WHERE ls.school_id=$1) AS lesson_notes_retained,
+   (SELECT COUNT(*)::int FROM whiteboard_pages wp JOIN teacher_lesson_sessions ls ON ls.id=wp.session_id WHERE ls.school_id=$1) AS whiteboard_pages_retained,
    (SELECT COUNT(*)::int FROM lesson_homework h WHERE h.school_id=$1) AS homework_retained,
    (SELECT COUNT(*)::int FROM homework_submissions WHERE school_id=$1) AS homework_submissions_retained,
    (SELECT COUNT(*)::int FROM assessments WHERE school_id=$1) AS assessments_retained,
