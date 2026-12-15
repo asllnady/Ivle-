@@ -691,6 +691,57 @@ FROM teacher_assignment_grades ag
 WHERE a.grade_level_id IS NULL AND ag.assignment_id=a.assignment_id AND ag.book_id=a.book_id
  AND ag.grade=a.grade AND ag.section IS NOT DISTINCT FROM a.section AND ag.academic_year=a.academic_year
  AND ag.grade_level_id IS NOT NULL;
+-- Dynamic compatibility view: no audience snapshots are stored. Current active
+-- enrollments determine access; students with existing historical results or
+-- attempts remain visible to school reports without becoming eligible for new attempts.
+CREATE OR REPLACE VIEW assessment_audience AS
+SELECT a.id AS assessment_id,a.school_id,a.academic_year,en.student_id,
+ a.grade AS grade_snapshot,a.grade_level_id AS grade_level_id_snapshot,
+ a.section AS section_snapshot,COALESCE(en.stage_name,'') AS stage_name_snapshot,
+ en.status AS enrollment_status_snapshot,a.created_at AS included_at
+FROM assessments a
+JOIN enrollments en ON en.school_id=a.school_id AND en.academic_year=a.academic_year
+ AND en.grade=a.grade AND (a.grade_level_id IS NULL OR en.grade_level_id=a.grade_level_id)
+ AND en.section IS NOT DISTINCT FROM a.section AND en.status='active'
+JOIN users u ON u.id=en.student_id AND u.school_id=en.school_id
+ AND u.role='student' AND u.is_active=true
+WHERE a.status IN ('published','closed','archived')
+UNION
+SELECT a.id,a.school_id,a.academic_year,z.student_id,a.grade,a.grade_level_id,
+ a.section,COALESCE(en.stage_name,''),COALESCE(en.status,'completed'),z.recorded_at
+FROM assessments a
+JOIN assessment_results z ON z.assessment_id=a.id AND z.school_id=a.school_id
+ AND z.academic_year=a.academic_year
+LEFT JOIN enrollments en ON en.school_id=a.school_id AND en.student_id=z.student_id
+ AND en.academic_year=a.academic_year
+JOIN users u ON u.id=z.student_id AND u.school_id=z.school_id
+ AND u.role='student'
+WHERE a.status IN ('published','closed','archived')
+ AND NOT EXISTS (SELECT 1 FROM enrollments current_en
+  WHERE current_en.school_id=a.school_id AND current_en.student_id=z.student_id
+   AND current_en.academic_year=a.academic_year AND current_en.grade=a.grade
+   AND (a.grade_level_id IS NULL OR current_en.grade_level_id=a.grade_level_id)
+   AND current_en.section IS NOT DISTINCT FROM a.section AND current_en.status='active')
+UNION
+SELECT a.id,a.school_id,a.academic_year,t.student_id,a.grade,a.grade_level_id,
+ a.section,COALESCE(en.stage_name,''),COALESCE(en.status,'completed'),COALESCE(t.submitted_at,t.started_at,a.created_at)
+FROM assessments a
+JOIN assessment_attempts t ON t.assessment_id=a.id AND t.school_id=a.school_id
+ AND t.academic_year=a.academic_year
+LEFT JOIN enrollments en ON en.school_id=a.school_id AND en.student_id=t.student_id
+ AND en.academic_year=a.academic_year
+JOIN users u ON u.id=t.student_id AND u.school_id=t.school_id
+ AND u.role='student'
+WHERE a.status IN ('published','closed','archived')
+ AND NOT EXISTS (SELECT 1 FROM enrollments current_en
+  WHERE current_en.school_id=a.school_id AND current_en.student_id=t.student_id
+   AND current_en.academic_year=a.academic_year AND current_en.grade=a.grade
+   AND (a.grade_level_id IS NULL OR current_en.grade_level_id=a.grade_level_id)
+   AND current_en.section IS NOT DISTINCT FROM a.section AND current_en.status='active')
+ AND NOT EXISTS (SELECT 1 FROM assessment_results z
+  WHERE z.assessment_id=a.id AND z.school_id=a.school_id
+   AND z.academic_year=a.academic_year AND z.student_id=t.student_id);
+
 -- Stage-aware uniqueness for new assignments; retain a separate legacy key for
 -- unresolved historical rows so existing records are never deleted or merged.
 DROP INDEX IF EXISTS uq_assignment_grade_book_section_year;
