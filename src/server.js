@@ -535,8 +535,6 @@ app.get('/api/admin/academic-terms/templates',auth,allow('school_admin'),async(_
  res.json(rows.rows);
 });
 
- res.json([{name:'الفصل الأول',term_order:1},{name:'الفصل الثاني',term_order:2}]);
-});
 app.post('/api/admin/academic-terms',auth,allow('school_admin'),async(req,res)=>{
  const name=typeof req.body?.name==='string'?req.body.name.trim():'';
  const order=Number(req.body?.term_order??1);
