@@ -209,7 +209,8 @@ test('database schema preserves school, lesson, homework and submission ownershi
 test('assessment audience is a computed view, never a stored snapshot table or publication trigger', () => {
   assert.match(schema, /CREATE OR REPLACE VIEW assessment_audience AS/);
   assert.doesNotMatch(schema, /CREATE TABLE IF NOT EXISTS assessment_audience/);
-  assert.doesNotMatch(schema, /audience_locked_at|snapshot_assessment_audience|trg_snapshot_assessment_audience/);
+  assert.match(schema, /DROP COLUMN IF EXISTS audience_locked_at/);
+  assert.doesNotMatch(schema, /CREATE OR REPLACE FUNCTION snapshot_assessment_audience|CREATE TRIGGER trg_snapshot_assessment_audience/);
   assert.match(schema, /JOIN enrollments en/);
   assert.match(schema, /JOIN assessment_results z/);
   assert.match(schema, /JOIN assessment_attempts t/);
