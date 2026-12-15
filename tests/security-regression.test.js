@@ -204,3 +204,37 @@ test('database schema preserves school, lesson, homework and submission ownershi
   assert.ok(schema.includes('UNIQUE(submission_id,question_id)'));
   assert.ok(schema.includes('school_id uuid NOT NULL REFERENCES schools(id)'));
 });
+
+
+test('assessment audience is a computed view, never a stored snapshot table or publication trigger', () => {
+  assert.match(schema, /CREATE OR REPLACE VIEW assessment_audience AS/);
+  assert.doesNotMatch(schema, /CREATE TABLE IF NOT EXISTS assessment_audience/);
+  assert.doesNotMatch(schema, /audience_locked_at|snapshot_assessment_audience|trg_snapshot_assessment_audience/);
+  assert.match(schema, /JOIN enrollments en/);
+  assert.match(schema, /JOIN assessment_results z/);
+  assert.match(schema, /JOIN assessment_attempts t/);
+});
+
+test('student assessment list, detail and start require the current matching active enrollment', () => {
+  for (const [method, path] of [
+    ['get', '/api/student/assessments'],
+    ['get', '/api/student/assessments/:id'],
+    ['post', '/api/student/assessments/:id/start']
+  ]) {
+    const line = route(method, path);
+    assert.match(line, /JOIN enrollments en/);
+    for (const condition of [
+      "en.status='active'",
+      'en.academic_year=a.academic_year',
+      'en.grade=a.grade',
+      'en.section IS NOT DISTINCT FROM a.section'
+    ]) assert.ok(line.includes(condition), 'current enrollment eligibility missing: ' + condition);
+  }
+});
+
+test('assessment result and attempt writes remain intact and independent of audience persistence', () => {
+  assert.match(server, /INSERT INTO assessment_results/);
+  assert.match(server, /INSERT INTO assessment_attempts/);
+  assert.match(server, /UPDATE assessment_attempts SET/);
+  assert.match(server, /assessment_results z/);
+});
