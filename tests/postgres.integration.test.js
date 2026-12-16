@@ -133,6 +133,17 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     createdSchoolIds.push(kindergarten.data.school.id);
     assert.equal(kindergarten.data.school.school_type, 'kindergarten');
     assert.deepEqual(kindergarten.data.academic_structure.map(s => [s.name, s.grades]), [['روضة أطفال', ['الوحدة الدراسية']]]);
+    const configuredKindergarten = await request('/api/schools', platformAdmin, 'POST', {
+      name: 'Configured Kindergarten ' + randomUUID(), school_type: 'kindergarten',
+      admin_full_name: 'Configured Kindergarten Admin', admin_login_id: 'kindergarten-levels-' + randomUUID(),
+      stages: [{ name: 'المستوى الأول', grades: ['المجموعة أ', 'المجموعة ب'] }, { name: 'المستوى الثاني', grades: ['المجموعة ج'] }]
+    });
+    assert.equal(configuredKindergarten.status, 201, 'developer can configure kindergarten levels and groups');
+    createdSchoolIds.push(configuredKindergarten.data.school.id);
+    assert.equal(configuredKindergarten.data.school.school_type, 'kindergarten');
+    assert.deepEqual(configuredKindergarten.data.academic_structure.map(s => [s.name, s.grades]), [
+      ['المستوى الأول', ['المجموعة أ', 'المجموعة ب']], ['المستوى الثاني', ['المجموعة ج']]
+    ]);
     const customCreated = await request('/api/schools', platformAdmin, 'POST', {
       name: 'Custom School ' + randomUUID(), admin_full_name: 'Custom Admin', admin_login_id: 'custom-' + randomUUID(),
       stages: [{ name: 'Primary', grades: ['Grade 1', 'Grade 2'] }]
