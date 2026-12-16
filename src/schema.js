@@ -940,10 +940,10 @@ BEGIN
   WHERE part_order IS NOT NULL;
  END IF;
 END $book_part_backfill$;
-ALTER TABLE books ADD CONSTRAINT books_part_order_range CHECK(part_order IS NULL OR part_order BETWEEN 1 AND 20);
+DO $book_part_check$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='books_part_order_range' AND conrelid='books'::regclass) THEN ALTER TABLE books ADD CONSTRAINT books_part_order_range CHECK(part_order IS NULL OR part_order BETWEEN 1 AND 20); END IF; END $book_part_check$;
 
 ALTER TABLE teacher_assignment_grades ADD COLUMN IF NOT EXISTS academic_term_id uuid;
-ALTER TABLE school_academic_terms ADD CONSTRAINT school_academic_terms_id_year_unique UNIQUE(id,academic_year);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_school_academic_terms_id_year ON school_academic_terms(id,academic_year);
 DROP INDEX IF EXISTS uq_assignment_grade_level_book_section_year;
 DROP INDEX IF EXISTS uq_assignment_grade_legacy_book_section_year;
 CREATE UNIQUE INDEX IF NOT EXISTS uq_assignment_grade_level_book_section_year
