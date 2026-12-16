@@ -39,8 +39,8 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     );
     return r.rows[0];
   };
-  const addSchool = async (name) => {
-    const r = await pool.query('INSERT INTO schools(name) VALUES($1) RETURNING id', [name]);
+  const addSchool = async (name, schoolType = 'custom') => {
+    const r = await pool.query('INSERT INTO schools(name,school_type) VALUES($1,$2) RETURNING id', [name, schoolType]);
     await pool.query("INSERT INTO school_academic_year_settings(school_id,academic_year) VALUES($1,'2026-2027')", [r.rows[0].id]);
     createdSchoolIds.push(r.rows[0].id);
     return r.rows[0].id;
