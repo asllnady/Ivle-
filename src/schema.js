@@ -852,7 +852,7 @@ CREATE TABLE IF NOT EXISTS lab_activities (
  teacher_id uuid NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
  title text NOT NULL CHECK(length(trim(title)) BETWEEN 2 AND 120),
  instructions text NOT NULL CHECK(length(trim(instructions)) BETWEEN 10 AND 4000),
- questions jsonb NOT NULL CHECK(jsonb_typeof(questions)='array' AND jsonb_array_length(questions) BETWEEN 4 AND 8),
+ questions jsonb NOT NULL CHECK(CASE WHEN jsonb_typeof(questions)='array' THEN jsonb_array_length(questions) BETWEEN 4 AND 8 ELSE false END),
  ai_model text NOT NULL,
  status text NOT NULL DEFAULT 'draft' CHECK(status IN ('draft','published')),
  created_at timestamptz NOT NULL DEFAULT now(),
