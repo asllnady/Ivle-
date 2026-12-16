@@ -125,6 +125,15 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     createdSchoolIds.push(defaultAnnex.data.school.id);
     assert.equal(defaultAnnex.data.school.school_type, 'annex');
     assert.deepEqual(defaultAnnex.data.academic_structure.map(s => [s.name, s.grades]), [['ملحق دراسي', ['الوحدة الدراسية']]]);
+    const annexStructureEdit = await request('/api/admin/academic-structure', platformAdmin, 'PUT', {
+      school_id: defaultAnnex.data.school.id,
+      stages: [{ name: 'مرحلة مضافة', grades: ['صف مضاف'] }]
+    });
+    assert.equal(annexStructureEdit.status, 409, 'annex academic structure cannot be changed through the API');
+    assert.equal(annexStructureEdit.data.error, 'annex_structure_locked');
+    const unchangedAnnexStructure = await request('/api/super-admin/schools/' + defaultAnnex.data.school.id + '/academic-structure', platformAdmin);
+    assert.equal(unchangedAnnexStructure.status, 200);
+    assert.deepEqual(unchangedAnnexStructure.data.stages.map(s => [s.name, s.grades.map(g => g.name)]), [['ملحق دراسي', ['الوحدة الدراسية']]]);
     const kindergarten = await request('/api/schools', platformAdmin, 'POST', {
       name: 'Kindergarten ' + randomUUID(), school_type: 'kindergarten',
       admin_full_name: 'Kindergarten Admin', admin_login_id: 'kindergarten-' + randomUUID()
