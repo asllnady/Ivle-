@@ -517,18 +517,32 @@ app.post('/api/super-admin/academic-term-templates',auth,allow('super_admin'),as
  }catch(e){if(e.code==='23505')return res.status(409).json({error:'academic_term_template_duplicate_name_or_order'});throw e;}
 });
 app.patch('/api/super-admin/academic-term-templates/:id',auth,allow('super_admin'),async(req,res)=>{
- const current=await q('SELECT id FROM academic_term_templates WHERE id=$1',[req.params.id]);
- if(!current.rowCount)return res.status(404).json({error:'academic_term_template_not_found'});
  const name=typeof req.body?.name==='string'?req.body.name.trim():null;
  const order=req.body?.term_order===undefined?null:Number(req.body.term_order);
  const active=req.body?.is_active===undefined?null:req.body.is_active;
  if(name!==null&&(!name||name.length>80))return res.status(400).json({error:'invalid_academic_term_template_name'});
  if(order!==null&&(!Number.isInteger(order)||order<1||order>20))return res.status(400).json({error:'invalid_academic_term_template_order'});
  if(active!==null&&typeof active!=='boolean')return res.status(400).json({error:'invalid_academic_term_template_status'});
+ const client=await pool.connect();
  try{
-  const saved=await q(`UPDATE academic_term_templates SET name=COALESCE($1,name),term_order=COALESCE($2,term_order),is_active=COALESCE($3,is_active),updated_at=now() WHERE id=$4 RETURNING id,name,term_order,is_active,updated_at`,[name,order,active,req.params.id]);
+  await client.query('BEGIN');
+  const current=await client.query('SELECT id,term_order FROM academic_term_templates WHERE id=$1 FOR UPDATE',[req.params.id]);
+  if(!current.rowCount){await client.query('ROLLBACK');return res.status(404).json({error:'academic_term_template_not_found'});}
+  if(order!==null&&order!==current.rows[0].term_order){
+   await client.query('SET CONSTRAINTS uq_academic_term_templates_order DEFERRED');
+   const conflict=await client.query('SELECT id FROM academic_term_templates WHERE term_order=$1 AND id<>$2 FOR UPDATE',[order,req.params.id]);
+   if(conflict.rowCount){
+    await client.query('UPDATE academic_term_templates SET term_order=$1,updated_at=now() WHERE id=$2',[current.rows[0].term_order,conflict.rows[0].id]);
+   }
+  }
+  const saved=await client.query(`UPDATE academic_term_templates SET name=COALESCE($1,name),term_order=COALESCE($2,term_order),is_active=COALESCE($3,is_active),updated_at=now() WHERE id=$4 RETURNING id,name,term_order,is_active,updated_at`,[name,order,active,req.params.id]);
+  await client.query('COMMIT');
   res.json(saved.rows[0]);
- }catch(e){if(e.code==='23505')return res.status(409).json({error:'academic_term_template_duplicate_name_or_order'});throw e;}
+ }catch(e){
+  await client.query('ROLLBACK').catch(()=>{});
+  if(e.code==='23505')return res.status(409).json({error:'academic_term_template_duplicate_name_or_order'});
+  throw e;
+ }finally{client.release();}
 });
 app.get('/api/admin/academic-terms/templates',auth,allow('school_admin'),async(_req,res)=>{
  const rows=await q('SELECT name,term_order FROM academic_term_templates WHERE is_active=true ORDER BY term_order,id');
