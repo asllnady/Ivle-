@@ -97,27 +97,32 @@ window.renderTeacherDashboard=async function(root){
  await refreshLessons();
 };
 window.renderAdminAssignments=async function(){
- const [teachers,books,yearData]=await Promise.all([api('/api/admin/teachers'),api('/api/admin/books'),api('/api/admin/academic-year')]);
+ const [teachers,books,yearData,termData]=await Promise.all([api('/api/admin/teachers'),api('/api/admin/books'),api('/api/admin/academic-year'),api('/api/admin/academic-terms')]);
+ const terms=(termData.terms||[]).filter(t=>t.status==='open');
  document.getElementById('assignmentAcademicYear')?.remove();
  const yearNotice=document.createElement('p');yearNotice.id='assignmentAcademicYear';yearNotice.className='notice';yearNotice.setAttribute('aria-live','polite');
  yearNotice.textContent='سنة الإسناد الحالية: '+yearData.academic_year+' — يمكنك اختيار عدة مقررات وصفوف ومراحل في عملية واحدة.';
  $('#assignmentForm').before(yearNotice);
+ let termControl=$('#assignmentAcademicTermControl');if(!termControl){termControl=document.createElement('label');termControl.id='assignmentAcademicTermControl';termControl.innerHTML='الفصل الأكاديمي<select id="assignmentAcademicTermSelect"><option value="">دون ربط بفصل محدد</option></select><small class="muted">اختيار الفصل يقترح جزء الكتاب المطابق لترتيب القالب، ويمكنك اختيار جزء آخر عند الحاجة.</small>';$('#gradeBookRows').before(termControl);}
+ const termSelect=$('#assignmentAcademicTermSelect');termSelect.innerHTML='<option value="">دون ربط بفصل محدد</option>'+terms.map(t=>'<option value="'+esc(t.id)+'" data-order="'+esc(t.term_order)+'">'+esc(t.name)+' — '+esc(t.academic_year)+'</option>').join('');
  const subjectSelect=$('#assignSubject');$('#assignTeacher').innerHTML=teachers.map(t=>`<option value="${t.id}">${esc(t.full_name)}</option>`).join('');
  const subjects=[...new Set(books.map(b=>b.subject))].sort();subjectSelect.innerHTML=subjects.map(s=>`<option value="${esc(s)}">${esc(s)}</option>`).join('');
  subjectSelect.multiple=true;subjectSelect.size=Math.min(Math.max(subjects.length,3),7);
  function gradeRows(){
-  const selected=[...subjectSelect.selectedOptions].map(o=>o.value),html=[];
+  const selected=[...subjectSelect.selectedOptions].map(o=>o.value),html=[],term=terms.find(t=>t.id===termSelect.value),termOrder=term?Number(term.term_order):null;
   for(const subject of selected){
    const filtered=books.filter(b=>b.subject===subject&&b.grade_level_id);
    const levels=[...new Map(filtered.map(b=>[b.grade_level_id,{id:b.grade_level_id,stage:b.stage_name||'مرحلة غير محددة',grade:b.grade_name||b.grade}])).values()];
    html.push(`<div class="item"><b>${esc(subject)}</b>${levels.map(level=>{
-    const key=subject+'::'+level.id,levelBooks=filtered.filter(b=>b.grade_level_id===level.id);
-    return `<div class="grade-book-row"><label><input type="checkbox" data-grade-check="${esc(key)}" data-subject="${esc(subject)}" data-grade="${esc(level.grade)}" data-grade-level="${esc(level.id)}"> ${esc(level.stage)} — ${esc(level.grade)}</label><select aria-label="الكتاب ${esc(level.stage)} ${esc(level.grade)}" data-grade-book="${esc(key)}">${levelBooks.map(book=>`<option value="${book.id}">${esc(book.title)}</option>`).join('')}</select><input data-grade-section="${esc(key)}" aria-label="الشعبة ${esc(level.grade)}" placeholder="الشعبة (مثلاً أ)"></div>`;
+    const key=subject+'::'+level.id,levelBooks=filtered.filter(b=>b.grade_level_id===level.id).sort((x,y)=>Number(y.part_order===termOrder&&termOrder!==null)-Number(x.part_order===termOrder&&termOrder!==null));
+    const recommended=termOrder===null?null:levelBooks.find(book=>Number(book.part_order)===termOrder);
+    const defaultBook=recommended||levelBooks.find(book=>book.part_order==null)||levelBooks[0];
+    return `<div class="grade-book-row"><label><input type="checkbox" data-grade-check="${esc(key)}" data-subject="${esc(subject)}" data-grade="${esc(level.grade)}" data-grade-level="${esc(level.id)}"> ${esc(level.stage)} — ${esc(level.grade)}</label><select aria-label="الكتاب ${esc(level.stage)} ${esc(level.grade)}" data-grade-book="${esc(key)}">${levelBooks.map(book=>`<option value="${book.id}" ${defaultBook&&book.id===defaultBook.id?'selected':''}>${esc(book.title+(book.part_label?' — '+book.part_label:' — كتاب كامل'))}${recommended&&book.id===recommended.id?' (اقتراح الفصل)':''}</option>`).join('')}</select><input data-grade-section="${esc(key)}" aria-label="الشعبة ${esc(level.grade)}" placeholder="الشعبة (مثلاً أ)"></div>`;
    }).join('')||'<p class="muted">لا توجد مناهج مرتبطة بصفوف محددة لهذه المادة. حدّد المرحلة والصف عند إضافة المنهج أولاً.</p>'}</div>`);
   }
   $('#gradeBookRows').innerHTML=html.join('')||'<p class="muted">اختر مقرراً واحداً أو أكثر لعرض صفوفه ومناهجه.</p>';
  }
- subjectSelect.onchange=gradeRows;gradeRows();
+ subjectSelect.onchange=gradeRows;termSelect.onchange=gradeRows;gradeRows();
  async function refresh(){
   const rows=await api('/api/admin/assignments');const groups=new Map();
   for(const r of rows){if(!groups.has(r.id))groups.set(r.id,{...r,grades:[]});if(r.grade_link_id)groups.get(r.id).grades.push(r);}
@@ -125,7 +130,7 @@ window.renderAdminAssignments=async function(){
    const current=x.academic_year===yearData.academic_year,state=x.grade_status==='active'?'نشط':'متوقف',period=current?'السنة الحالية':'سنة سابقة';
    const action=current?(x.grade_status==='active'? `<button type="button" class="danger removeGrade" data-id="${g.id}" data-link="${x.grade_link_id}">إيقاف الإسناد</button>`:`<button type="button" class="restoreGrade" data-id="${g.id}" data-link="${x.grade_link_id}">إعادة تفعيل</button>`):'<span class="muted">سجل تاريخي محفوظ</span>';
    const scope=x.stage_name&&x.grade_level_name?x.stage_name+' — '+x.grade_level_name:x.grade;
-   return `<div class="row assignment-grade"><span>${esc(scope)}${x.section?' · شعبة '+esc(x.section):''} · ${esc(x.academic_year||'غير محددة')} · ${esc(x.book_title||'')} · ${state} · ${period}</span>${action}</div>`;
+   return `<div class="row assignment-grade"><span>${esc(scope)}${x.section?' · شعبة '+esc(x.section):''} · ${esc(x.academic_year||'غير محددة')}${x.academic_term_name?' · '+esc(x.academic_term_name):''} · ${esc(x.book_title||'')} · ${state} · ${period}</span>${action}</div>`;
   }).join('')||'<p class="muted">لا توجد صفوف مسندة</p>'}</div>`).join('')||'<p class="muted">لم يتم إسناد مقررات بعد.</p>';
   $('#assignmentList').querySelectorAll('.removeGrade').forEach(b=>b.onclick=async()=>{if(!confirm('إيقاف إسناد هذا الصف؟'))return;try{await api('/api/teacher/assignments/'+b.dataset.id+'/grades/'+b.dataset.link,{method:'DELETE'});await refresh()}catch(x){showError(x)}});
   $('#assignmentList').querySelectorAll('.restoreGrade').forEach(b=>b.onclick=async()=>{if(!confirm('إعادة تفعيل إسناد هذا الصف والشعبة للسنة الحالية؟'))return;try{await api('/api/admin/assignments/'+b.dataset.id+'/grades/'+b.dataset.link+'/reactivate',{method:'POST'});await refresh()}catch(x){showError(x)}});
@@ -137,7 +142,7 @@ window.renderAdminAssignments=async function(){
    for(const ch of checked){
     const subject=ch.dataset.subject,key=ch.dataset.gradeCheck;
     if(!batches.has(subject))batches.set(subject,{subject,grades:[]});
-    batches.get(subject).grades.push({grade:ch.dataset.grade,grade_level_id:ch.dataset.gradeLevel,book_id:$('#gradeBookRows').querySelector('[data-grade-book="'+CSS.escape(key)+'"]').value,section:$('#gradeBookRows').querySelector('[data-grade-section="'+CSS.escape(key)+'"]').value.trim()||null});
+    batches.get(subject).grades.push({grade:ch.dataset.grade,grade_level_id:ch.dataset.gradeLevel,book_id:$('#gradeBookRows').querySelector('[data-grade-book="'+CSS.escape(key)+'"]').value,section:$('#gradeBookRows').querySelector('[data-grade-section="'+CSS.escape(key)+'"]').value.trim()||null,academic_term_id:termSelect.value||null});
    }
    if(!batches.size)throw Error('حدد صفاً واحداً على الأقل من مقرر واحد');
    await api('/api/teacher/assignments',{method:'POST',body:JSON.stringify({teacher_id:$('#assignTeacher').value,assignments:[...batches.values()]})});
