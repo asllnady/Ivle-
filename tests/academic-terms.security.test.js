@@ -30,6 +30,25 @@ test('academic terms are school and year scoped and have controlled lifecycle pe
   assert.match(reopen, /allow\('super_admin'\)/);
 });
 
+test('academic term templates are centrally managed by super admins and only active templates are selectable by schools', () => {
+  assert.match(schema, /CREATE TABLE IF NOT EXISTS academic_term_templates/);
+  assert.match(schema, /uq_academic_term_templates_name_ci/);
+  const list = route('get', '/api/super-admin/academic-term-templates');
+  const create = route('post', '/api/super-admin/academic-term-templates');
+  const update = route('patch', '/api/super-admin/academic-term-templates/:id');
+  const schoolTemplates = route('get', '/api/admin/academic-terms/templates');
+  const schoolCreate = route('post', '/api/admin/academic-terms');
+  assert.match(list, /allow\('super_admin'\)/);
+  assert.match(create, /allow\('super_admin'\)/);
+  assert.match(update, /allow\('super_admin'\)/);
+  assert.match(update, /SET CONSTRAINTS uq_academic_term_templates_order DEFERRED/);
+  assert.match(update, /ORDER BY id FOR UPDATE/);
+  assert.match(update, /term_order=\$1.*WHERE id=\$2/);
+  assert.match(schema, /UNIQUE\(term_order\) DEFERRABLE INITIALLY IMMEDIATE/);
+  assert.match(schoolTemplates, /is_active=true/);
+  assert.match(schoolCreate, /academic_term_template_not_available/);
+ });
+ 
 test('new lessons and assessments require an open term and closed lessons are read-only', () => {
   const createLesson = route('post', '/api/teacher/lessons');
   assert.match(createLesson, /academic_term_id/);
