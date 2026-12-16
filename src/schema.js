@@ -795,6 +795,34 @@ CREATE TRIGGER trg_validate_assignment_grade_level_scope
  ON teacher_assignment_grades FOR EACH ROW
  EXECUTE FUNCTION validate_assignment_grade_level_scope();
 
+-- Central academic-term templates managed only by the platform super administrator.
+CREATE TABLE IF NOT EXISTS academic_term_templates (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+ name text NOT NULL CHECK(length(trim(name)) BETWEEN 1 AND 80),
+ term_order integer NOT NULL DEFAULT 1 CHECK(term_order BETWEEN 1 AND 20),
+ is_active boolean NOT NULL DEFAULT true,
+ created_at timestamptz NOT NULL DEFAULT now(),
+ updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_academic_term_templates_name_ci
+ ON academic_term_templates(lower(name));
+DO $
+BEGIN
+ IF NOT EXISTS (
+  SELECT 1 FROM pg_constraint
+  WHERE conname='uq_academic_term_templates_order'
+   AND conrelid='academic_term_templates'::regclass
+ ) THEN
+  DROP INDEX IF EXISTS uq_academic_term_templates_order;
+  ALTER TABLE academic_term_templates
+   ADD CONSTRAINT uq_academic_term_templates_order
+   UNIQUE(term_order) DEFERRABLE INITIALLY IMMEDIATE;
+ END IF;
+END $;
+INSERT INTO academic_term_templates(name,term_order,is_active)
+VALUES ('الفصل الأول',1,true),('الفصل الثاني',2,true)
+ON CONFLICT DO NOTHING;
+
 -- School-owned academic terms. Terms are manually managed and closed by the school.
 CREATE TABLE IF NOT EXISTS school_academic_terms (
  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
