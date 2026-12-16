@@ -144,6 +144,12 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     assert.deepEqual(configuredKindergarten.data.academic_structure.map(s => [s.name, s.grades]), [
       ['المستوى الأول', ['المجموعة أ', 'المجموعة ب']], ['المستوى الثاني', ['المجموعة ج']]
     ]);
+    const existingKindergartenStructure = await request('/api/super-admin/schools/' + configuredKindergarten.data.school.id + '/academic-structure', platformAdmin);
+    assert.equal(existingKindergartenStructure.status, 200, 'super admin can load an existing school structure for editing');
+    assert.equal(existingKindergartenStructure.data.school_type, 'kindergarten');
+    assert.deepEqual(existingKindergartenStructure.data.stages.map(s => [s.name, s.grades.map(g => g.name)]), [
+      ['المستوى الأول', ['المجموعة أ', 'المجموعة ب']], ['المستوى الثاني', ['المجموعة ج']]
+    ]);
     const customCreated = await request('/api/schools', platformAdmin, 'POST', {
       name: 'Custom School ' + randomUUID(), admin_full_name: 'Custom Admin', admin_login_id: 'custom-' + randomUUID(),
       stages: [{ name: 'Primary', grades: ['Grade 1', 'Grade 2'] }]
