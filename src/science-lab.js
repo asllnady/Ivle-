@@ -235,11 +235,11 @@ export function registerScienceLabRoutes(app, { auth, allow, q }) {
         LEFT JOIN school_academic_terms term ON term.id=s.academic_term_id
           AND term.school_id=s.school_id AND term.academic_year=s.academic_year
         WHERE a.id=$1 AND a.lesson_id=s.id AND a.school_id=$2 AND a.teacher_id=$3
-          AND s.teacher_id=$3 AND (s.academic_term_id IS NULL OR term.status='open')
+          AND s.teacher_id=$3 AND s.status='published' AND (s.academic_term_id IS NULL OR term.status='open')
           AND jsonb_array_length(a.questions) BETWEEN 4 AND 8
         RETURNING a.id,a.status
       `, [req.params.id, req.user.school_id, req.user.sub]);
-      if (!saved.rowCount) return res.status(404).json({ error: 'lab_activity_not_found_or_term_closed' });
+      if (!saved.rowCount) return res.status(404).json({ error: 'lab_activity_not_found_lesson_unpublished_or_term_closed' });
       res.json(saved.rows[0]);
     } catch (error) {
       console.error('lab_activity_publish_failed', error);
