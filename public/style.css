@@ -20,3 +20,11 @@
 .academic-year-grid button{min-height:48px}
 #schoolYearHelp{display:block;text-align:right;line-height:1.8;margin-top:-6px}
 @media(max-width:600px){.academic-year-grid{grid-template-columns:minmax(0,1fr)}.academic-year-grid button{width:100%;min-height:48px}}
+
+.lab-question{border:1px solid var(--border,#ddd);border-radius:12px;padding:12px;margin:12px 0}
+.lab-question legend{font-weight:700;padding:0 6px}
+.lab-question label{display:flex;gap:8px;align-items:flex-start;margin:10px 0}
+.lab-question input{width:auto;min-width:18px;margin-top:4px}
+.lab-attempt-form>button{width:100%;margin-top:12px}
+#scienceLabPanel details{margin-top:12px}
+#scienceLabPanel summary{cursor:pointer;font-weight:700}

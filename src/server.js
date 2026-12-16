@@ -5,6 +5,7 @@ import helmet from 'helmet';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import pg from 'pg';
+import { registerScienceLabRoutes } from './science-lab.js';
 import { createHash, randomInt, randomUUID } from 'node:crypto';
 const {Pool}=pg;
 const app=express(); app.use(helmet({contentSecurityPolicy:false})); app.use(cors()); app.use(express.json({limit:'8mb'}));
@@ -14,6 +15,7 @@ const pin=()=>String(randomInt(100000,1000000));
 const tokenFor=u=>jwt.sign({sub:u.id,role:u.role,school_id:u.school_id,grade:u.grade||null,section:u.section||null,must_change_password:!!u.must_change_password},process.env.JWT_SECRET,{expiresIn:'12h',issuer:'unified-learning-platform'});
 async function auth(req,res,next){try{const h=req.headers.authorization||'';const t=h.startsWith('Bearer ')?h.slice(7):'';const claims=jwt.verify(t,process.env.JWT_SECRET,{issuer:'unified-learning-platform'});const current=await q('SELECT u.id,u.role,u.school_id,u.is_active,u.must_change_password,u.grade,u.section,s.status AS school_status FROM users u LEFT JOIN schools s ON s.id=u.school_id WHERE u.id=$1',[claims.sub]);if(!current.rowCount||!current.rows[0].is_active||current.rows[0].role!==claims.role||current.rows[0].school_id!==claims.school_id)return res.status(401).json({error:'account_inactive_or_changed'});const user=current.rows[0];if(user.role!=='super_admin'&&user.school_status!=='active')return res.status(403).json({error:'school_suspended'});req.user={...claims,grade:user.grade||null,section:user.section||null,must_change_password:user.must_change_password};if(req.user.must_change_password&&!['/api/me','/api/auth/change-password'].includes(req.path))return res.status(403).json({error:'password_change_required'});next()}catch(e){if(e?.name==='JsonWebTokenError'||e?.name==='TokenExpiredError'||e?.name==='NotBeforeError')return res.status(401).json({error:'unauthorized'});console.error('authentication_lookup_failed',e);return res.status(503).json({error:'authentication_unavailable'})}}
 const allow=(...roles)=>(req,res,next)=>roles.includes(req.user.role)?next():res.status(403).json({error:'forbidden'});
+registerScienceLabRoutes(app,{auth,allow,q});
 function xmlEscape(value){return String(value??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&apos;');}
 function crc32(buffer){let crc=0xffffffff;for(const byte of buffer){crc^=byte;for(let bit=0;bit<8;bit++)crc=(crc>>>1)^((crc&1)?0xedb88320:0);}return (crc^0xffffffff)>>>0;}
 function makeXlsx(sheets){
@@ -154,6 +156,9 @@ const schoolRetirementSnapshotQueries = [
  ['teacher_assignments', 'SELECT to_jsonb(t) AS row_json FROM teacher_assignments t WHERE t.school_id=$1'],
  ['teacher_assignment_grades', 'SELECT to_jsonb(t) AS row_json FROM teacher_assignment_grades t JOIN teacher_assignments p ON p.id=t.assignment_id WHERE p.school_id=$1'],
  ['teacher_lesson_sessions', 'SELECT to_jsonb(t) AS row_json FROM teacher_lesson_sessions t WHERE t.school_id=$1'],
+ ['lab_ai_generation_usage', 'SELECT to_jsonb(t) AS row_json FROM lab_ai_generation_usage t WHERE t.school_id=$1'],
+ ['lab_activities', 'SELECT to_jsonb(t) AS row_json FROM lab_activities t WHERE t.school_id=$1'],
+ ['lab_attempts', 'SELECT to_jsonb(t) AS row_json FROM lab_attempts t WHERE t.school_id=$1'],
  ['whiteboard_pages', 'SELECT to_jsonb(t) AS row_json FROM whiteboard_pages t JOIN teacher_lesson_sessions p ON p.id=t.session_id WHERE p.school_id=$1'],
  ['teacher_lesson_notes', 'SELECT to_jsonb(t) AS row_json FROM teacher_lesson_notes t JOIN teacher_lesson_sessions p ON p.id=t.session_id WHERE p.school_id=$1'],
  ['lesson_conversations', 'SELECT to_jsonb(t) AS row_json FROM lesson_conversations t WHERE t.school_id=$1'],
@@ -188,6 +193,8 @@ async function getSchoolRetirementInventory(client,schoolId){
    'units',(SELECT COUNT(*)::int FROM units un JOIN books b ON b.id=un.book_id WHERE b.school_id=s.id),
    'lesson_chunks',(SELECT COUNT(*)::int FROM lessons_chunks lc JOIN books b ON b.id=lc.book_id WHERE b.school_id=s.id),
    'lesson_sessions',(SELECT COUNT(*)::int FROM teacher_lesson_sessions ls WHERE ls.school_id=s.id),
+   'lab_activities',(SELECT COUNT(*)::int FROM lab_activities la WHERE la.school_id=s.id),
+   'lab_attempts',(SELECT COUNT(*)::int FROM lab_attempts la WHERE la.school_id=s.id),
    'lesson_notes',(SELECT COUNT(*)::int FROM teacher_lesson_notes n JOIN teacher_lesson_sessions ls ON ls.id=n.session_id WHERE ls.school_id=s.id),
    'whiteboard_pages',(SELECT COUNT(*)::int FROM whiteboard_pages wp JOIN teacher_lesson_sessions ls ON ls.id=wp.session_id WHERE ls.school_id=s.id),
    'lesson_schedule',(SELECT COUNT(*)::int FROM lesson_schedule sc WHERE sc.school_id=s.id),
@@ -210,7 +217,8 @@ async function getSchoolRetirementInventory(client,schoolId){
     AND NOT EXISTS(SELECT 1 FROM lesson_conversations c WHERE c.lesson_id=ls.id)
     AND NOT EXISTS(SELECT 1 FROM lesson_homework h JOIN homework_submissions hs ON hs.homework_id=h.id WHERE h.lesson_id=ls.id)
     AND NOT EXISTS(SELECT 1 FROM teacher_lesson_notes n WHERE n.session_id=ls.id)
-    AND NOT EXISTS(SELECT 1 FROM whiteboard_pages wp WHERE wp.session_id=ls.id)),
+    AND NOT EXISTS(SELECT 1 FROM whiteboard_pages wp WHERE wp.session_id=ls.id)
+    AND NOT EXISTS(SELECT 1 FROM lab_activities la WHERE la.lesson_id=ls.id)),
    'removable_assignments',(SELECT COUNT(*)::int FROM teacher_assignments ta WHERE ta.school_id=s.id
     AND NOT EXISTS(SELECT 1 FROM assessments a WHERE a.assignment_id=ta.id)
     AND NOT EXISTS(SELECT 1 FROM teacher_lesson_sessions ls WHERE ls.assignment_id=ta.id AND (
@@ -218,6 +226,7 @@ async function getSchoolRetirementInventory(client,schoolId){
      OR EXISTS(SELECT 1 FROM lesson_homework h JOIN homework_submissions hs ON hs.homework_id=h.id WHERE h.lesson_id=ls.id)
      OR EXISTS(SELECT 1 FROM teacher_lesson_notes n WHERE n.session_id=ls.id)
      OR EXISTS(SELECT 1 FROM whiteboard_pages wp WHERE wp.session_id=ls.id)
+     OR EXISTS(SELECT 1 FROM lab_activities la WHERE la.lesson_id=ls.id)
     ))),
    'removable_books',(SELECT COUNT(*)::int FROM books b WHERE b.school_id=s.id
     AND NOT EXISTS(SELECT 1 FROM assessments a WHERE a.book_id=b.id)
@@ -226,6 +235,7 @@ async function getSchoolRetirementInventory(client,schoolId){
      OR EXISTS(SELECT 1 FROM lesson_homework h JOIN homework_submissions hs ON hs.homework_id=h.id WHERE h.lesson_id=ls.id)
      OR EXISTS(SELECT 1 FROM teacher_lesson_notes n WHERE n.session_id=ls.id)
      OR EXISTS(SELECT 1 FROM whiteboard_pages wp WHERE wp.session_id=ls.id)
+     OR EXISTS(SELECT 1 FROM lab_activities la WHERE la.lesson_id=ls.id)
     ))),
    'removable_schedules',(SELECT COUNT(*)::int FROM lesson_schedule sc WHERE sc.school_id=s.id),
    'removable_curriculum_settings',(SELECT COUNT(*)::int FROM school_curriculum_settings cs WHERE cs.school_id=s.id),
@@ -281,7 +291,8 @@ app.post('/api/schools/:id/retirement-execute',auth,allow('super_admin'),async(r
    AND NOT EXISTS(SELECT 1 FROM lesson_conversations c WHERE c.lesson_id=ls.id)
    AND NOT EXISTS(SELECT 1 FROM lesson_homework h WHERE h.lesson_id=ls.id)
    AND NOT EXISTS(SELECT 1 FROM teacher_lesson_notes n WHERE n.session_id=ls.id)
-   AND NOT EXISTS(SELECT 1 FROM whiteboard_pages wp WHERE wp.session_id=ls.id)`);
+   AND NOT EXISTS(SELECT 1 FROM whiteboard_pages wp WHERE wp.session_id=ls.id)
+   AND NOT EXISTS(SELECT 1 FROM lab_activities la WHERE la.lesson_id=ls.id)`);
   await run('assignments_without_history',`DELETE FROM teacher_assignments ta WHERE ta.school_id=$1 AND NOT EXISTS(SELECT 1 FROM assessments a WHERE a.assignment_id=ta.id) AND NOT EXISTS(SELECT 1 FROM teacher_lesson_sessions ls WHERE ls.assignment_id=ta.id)`);
   await run('books_without_history',`DELETE FROM books b WHERE b.school_id=$1 AND NOT EXISTS(SELECT 1 FROM assessments a WHERE a.book_id=b.id) AND NOT EXISTS(SELECT 1 FROM teacher_lesson_sessions ls WHERE ls.book_id=b.id)`);
   const deactivated=await client.query('UPDATE users SET is_active=false WHERE school_id=$1 AND is_active=true',[school.id]);
@@ -299,7 +310,9 @@ app.post('/api/schools/:id/retirement-execute',auth,allow('super_admin'),async(r
    (SELECT COUNT(*)::int FROM homework_submissions WHERE school_id=$1) AS homework_submissions_retained,
    (SELECT COUNT(*)::int FROM assessments WHERE school_id=$1) AS assessments_retained,
    (SELECT COUNT(*)::int FROM assessment_attempts WHERE school_id=$1) AS attempts_retained,
-   (SELECT COUNT(*)::int FROM assessment_results WHERE school_id=$1) AS results_retained`,[school.id]);
+   (SELECT COUNT(*)::int FROM assessment_results WHERE school_id=$1) AS results_retained,
+   (SELECT COUNT(*)::int FROM lab_activities WHERE school_id=$1) AS lab_activities_retained,
+   (SELECT COUNT(*)::int FROM lab_attempts WHERE school_id=$1) AS lab_attempts_retained`,[school.id]);
   await client.query('COMMIT');
   res.json({school_id:school.id,name:school.name,status:'suspended',removed,retained:retained.rows[0],school_and_accounts_preserved:true,production_action_requires_separate_explicit_confirmation:true});
  }catch(error){
