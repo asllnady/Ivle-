@@ -912,4 +912,74 @@ CREATE TABLE IF NOT EXISTS lab_attempts (
 );
 CREATE INDEX IF NOT EXISTS idx_lab_attempts_teacher_reports
  ON lab_attempts(school_id,activity_id,status,completed_at DESC);
+
+
+-- Curriculum book parts are first-class data and can be suggested by academic-term order.
+ALTER TABLE books ADD COLUMN IF NOT EXISTS part_label text;
+ALTER TABLE books ADD COLUMN IF NOT EXISTS part_order integer;
+DO $book_part_backfill$
+BEGIN
+ IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='books' AND column_name='part_label') THEN
+  UPDATE books
+  SET part_label=trim(substring(title from '—[[:space:]]*(الجزء[[:space:]]+(الأول|الاول|الثاني|الثالث|الرابع|الخامس|السادس|السابع|الثامن|التاسع|العاشر))$')),
+      part_order=CASE
+       WHEN title ~ '—[[:space:]]*الجزء[[:space:]]*(الأول|الاول)$' THEN 1
+       WHEN title ~ '—[[:space:]]*الجزء[[:space:]]*الثاني$' THEN 2
+       WHEN title ~ '—[[:space:]]*الجزء[[:space:]]*الثالث$' THEN 3
+       WHEN title ~ '—[[:space:]]*الجزء[[:space:]]*الرابع$' THEN 4
+       WHEN title ~ '—[[:space:]]*الجزء[[:space:]]*الخامس$' THEN 5
+       WHEN title ~ '—[[:space:]]*الجزء[[:space:]]*السادس$' THEN 6
+       WHEN title ~ '—[[:space:]]*الجزء[[:space:]]*السابع$' THEN 7
+       WHEN title ~ '—[[:space:]]*الجزء[[:space:]]*الثامن$' THEN 8
+       WHEN title ~ '—[[:space:]]*الجزء[[:space:]]*التاسع$' THEN 9
+       WHEN title ~ '—[[:space:]]*الجزء[[:space:]]*العاشر$' THEN 10
+       ELSE part_order END
+  WHERE part_order IS NULL AND title ~ '—[[:space:]]*الجزء[[:space:]]*(الأول|الاول|الثاني|الثالث|الرابع|الخامس|السادس|السابع|الثامن|التاسع|العاشر)$';
+  UPDATE books
+  SET title=regexp_replace(title,'[[:space:]]+—[[:space:]]*الجزء[[:space:]]*(الأول|الاول|الثاني|الثالث|الرابع|الخامس|السادس|السابع|الثامن|التاسع|العاشر)$','')
+  WHERE part_order IS NOT NULL;
+ END IF;
+END $book_part_backfill$;
+DO $book_part_check$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='books_part_order_range' AND conrelid='books'::regclass) THEN ALTER TABLE books ADD CONSTRAINT books_part_order_range CHECK(part_order IS NULL OR part_order BETWEEN 1 AND 20); END IF; END $book_part_check$;
+
+ALTER TABLE teacher_assignment_grades ADD COLUMN IF NOT EXISTS academic_term_id uuid;
+DO $assignment_term_fk$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='fk_assignment_grade_academic_term' AND conrelid='teacher_assignment_grades'::regclass) THEN ALTER TABLE teacher_assignment_grades ADD CONSTRAINT fk_assignment_grade_academic_term FOREIGN KEY(academic_term_id) REFERENCES school_academic_terms(id) ON DELETE RESTRICT NOT VALID; END IF; END $assignment_term_fk$;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_school_academic_terms_id_year ON school_academic_terms(id,academic_year);
+DROP INDEX IF EXISTS uq_assignment_grade_level_book_section_year;
+DROP INDEX IF EXISTS uq_assignment_grade_legacy_book_section_year;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_assignment_grade_level_book_section_year
+ ON teacher_assignment_grades(assignment_id,grade_level_id,book_id,COALESCE(section,''),academic_year,academic_term_id)
+ WHERE grade_level_id IS NOT NULL AND academic_term_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_assignment_grade_level_book_section_no_term
+ ON teacher_assignment_grades(assignment_id,grade_level_id,book_id,COALESCE(section,''),academic_year)
+ WHERE grade_level_id IS NOT NULL AND academic_term_id IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_assignment_grade_legacy_book_section_year
+ ON teacher_assignment_grades(assignment_id,grade,book_id,COALESCE(section,''),academic_year,academic_term_id)
+ WHERE grade_level_id IS NULL AND academic_term_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_assignment_grade_legacy_book_section_no_term
+ ON teacher_assignment_grades(assignment_id,grade,book_id,COALESCE(section,''),academic_year)
+ WHERE grade_level_id IS NULL AND academic_term_id IS NULL;
+
+CREATE OR REPLACE FUNCTION validate_assignment_academic_term_scope()
+RETURNS trigger LANGUAGE plpgsql AS $assignment_term_scope$
+DECLARE assignment_school uuid; term_school uuid; term_year text; term_status text;
+BEGIN
+ IF NEW.academic_term_id IS NULL THEN RETURN NEW; END IF;
+ SELECT school_id INTO assignment_school FROM teacher_assignments WHERE id=NEW.assignment_id;
+ SELECT school_id,academic_year,status INTO term_school,term_year,term_status
+ FROM school_academic_terms WHERE id=NEW.academic_term_id;
+ IF assignment_school IS NULL OR term_school IS DISTINCT FROM assignment_school
+    OR term_year IS DISTINCT FROM NEW.academic_year OR term_status IS DISTINCT FROM 'open' THEN
+  RAISE EXCEPTION 'assignment academic term is unavailable for this school and year'
+   USING ERRCODE='23514';
+ END IF;
+ RETURN NEW;
+END $assignment_term_scope$;
+DROP TRIGGER IF EXISTS trg_validate_assignment_academic_term_scope ON teacher_assignment_grades;
+CREATE TRIGGER trg_validate_assignment_academic_term_scope
+ BEFORE INSERT OR UPDATE OF assignment_id,academic_year,academic_term_id
+ ON teacher_assignment_grades FOR EACH ROW
+ EXECUTE FUNCTION validate_assignment_academic_term_scope();
+CREATE INDEX IF NOT EXISTS idx_assignment_grade_term_scope
+ ON teacher_assignment_grades(academic_term_id,academic_year,status);
 `;

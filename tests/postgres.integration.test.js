@@ -358,6 +358,44 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     assert.deepEqual(mathStageRows.map(x => x.stage_name).sort(), ['Basic', 'Preparatory', 'Secondary'],
       'identically named grades remain separate across all configured stages');
     assert.equal(new Set(mathStageRows.map(x => x.grade_level_id)).size, 3);
+
+    const partTerms = (await pool.query(
+      "INSERT INTO school_academic_terms(school_id,academic_year,name,term_order,status) VALUES($1,'2026-2027','First Term',1,'open'),($1,'2026-2027','Second Term',2,'open') RETURNING id,name,term_order",
+      [schoolA]
+    )).rows;
+    const partOneBook = (await pool.query(
+      "INSERT INTO books(school_id,title,subject,grade,grade_level_id,part_label,part_order,created_by) VALUES($1,'Term-linked Mathematics','Term-linked Mathematics',$2,$3,'الجزء الأول',1,$4) RETURNING id",
+      [schoolA,basicFirst.name,basicFirst.id,schoolAdminA.id]
+    )).rows[0].id;
+    const partTwoBook = (await pool.query(
+      "INSERT INTO books(school_id,title,subject,grade,grade_level_id,part_label,part_order,created_by) VALUES($1,'Term-linked Mathematics','Term-linked Mathematics',$2,$3,'الجزء الثاني',2,$4) RETURNING id",
+      [schoolA,basicFirst.name,basicFirst.id,schoolAdminA.id]
+    )).rows[0].id;
+    const termPartAssignment = await request('/api/teacher/assignments', schoolAdminA, 'POST', {
+      teacher_id: teacherA.id,
+      assignments: [{ subject: 'Term-linked Mathematics', grades: [
+        { grade: basicFirst.name, grade_level_id: basicFirst.id, book_id: partOneBook, section: 'B', academic_term_id: partTerms[0].id },
+        { grade: basicFirst.name, grade_level_id: basicFirst.id, book_id: partTwoBook, section: 'B', academic_term_id: partTerms[1].id }
+      ] }]
+    });
+    assert.equal(termPartAssignment.status, 201, 'book parts can be assigned to their corresponding open academic terms');
+    const termPartRows = (await request('/api/admin/assignments', schoolAdminA)).data
+      .filter(x => x.teacher_id === teacherA.id && x.subject === 'Term-linked Mathematics' && x.grade_link_id);
+    assert.deepEqual(termPartRows.map(x => [x.academic_term_name,x.part_label,x.part_order]).sort((x,y)=>x[2]-y[2]), [
+      ['First Term','الجزء الأول',1],['Second Term','الجزء الثاني',2]
+    ], 'assignment records retain the book part and academic term association');
+
+    const closedTerm = (await pool.query(
+      "INSERT INTO school_academic_terms(school_id,academic_year,name,term_order,status,closed_at) VALUES($1,'2026-2027','Closed Term',3,'closed',now()) RETURNING id",
+      [schoolA]
+    )).rows[0].id;
+    const closedTermAssignment = await request('/api/teacher/assignments', schoolAdminA, 'POST', {
+      teacher_id: teacherA.id,
+      assignments: [{ subject: 'Term-linked Mathematics', grades: [
+        { grade: basicFirst.name, grade_level_id: basicFirst.id, book_id: partOneBook, section: 'C', academic_term_id: closedTerm }
+      ] }]
+    });
+    assert.equal(closedTermAssignment.status, 400, 'closed academic terms cannot receive new curriculum assignments');
     const duplicateStageAssignment = await request('/api/teacher/assignments', schoolAdminA, 'POST', {
       teacher_id: teacherA.id,
       assignments: [{ subject: 'Stage Scoped Mathematics', grades: [
