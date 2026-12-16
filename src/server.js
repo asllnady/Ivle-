@@ -567,6 +567,8 @@ app.post('/api/admin/academic-terms',auth,allow('school_admin'),async(req,res)=>
  const name=typeof req.body?.name==='string'?req.body.name.trim():'';
  const order=Number(req.body?.term_order??1);
  if(!name||name.length>80||!Number.isInteger(order)||order<1||order>20)return res.status(400).json({error:'invalid_academic_term'});
+ const template=await q('SELECT name,term_order FROM academic_term_templates WHERE is_active=true AND name=$1 AND term_order=$2',[name,order]);
+ if(!template.rowCount)return res.status(400).json({error:'academic_term_template_not_available'});
  const year=await q('SELECT academic_year FROM school_academic_year_settings WHERE school_id=$1',[req.user.school_id]);
  if(!year.rowCount)return res.status(409).json({error:'academic_year_not_configured'});
  try{
