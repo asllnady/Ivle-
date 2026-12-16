@@ -806,8 +806,19 @@ CREATE TABLE IF NOT EXISTS academic_term_templates (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS uq_academic_term_templates_name_ci
  ON academic_term_templates(lower(name));
-CREATE UNIQUE INDEX IF NOT EXISTS uq_academic_term_templates_order
- ON academic_term_templates(term_order);
+DO $
+BEGIN
+ IF NOT EXISTS (
+  SELECT 1 FROM pg_constraint
+  WHERE conname='uq_academic_term_templates_order'
+   AND conrelid='academic_term_templates'::regclass
+ ) THEN
+  DROP INDEX IF EXISTS uq_academic_term_templates_order;
+  ALTER TABLE academic_term_templates
+   ADD CONSTRAINT uq_academic_term_templates_order
+   UNIQUE(term_order) DEFERRABLE INITIALLY IMMEDIATE;
+ END IF;
+END $;
 INSERT INTO academic_term_templates(name,term_order,is_active)
 VALUES ('الفصل الأول',1,true),('الفصل الثاني',2,true)
 ON CONFLICT DO NOTHING;
