@@ -5,6 +5,7 @@ import helmet from 'helmet';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import pg from 'pg';
+import { registerScienceLabRoutes } from './science-lab.js';
 import { createHash, randomInt, randomUUID } from 'node:crypto';
 const {Pool}=pg;
 const app=express(); app.use(helmet({contentSecurityPolicy:false})); app.use(cors()); app.use(express.json({limit:'8mb'}));
@@ -14,6 +15,7 @@ const pin=()=>String(randomInt(100000,1000000));
 const tokenFor=u=>jwt.sign({sub:u.id,role:u.role,school_id:u.school_id,grade:u.grade||null,section:u.section||null,must_change_password:!!u.must_change_password},process.env.JWT_SECRET,{expiresIn:'12h',issuer:'unified-learning-platform'});
 async function auth(req,res,next){try{const h=req.headers.authorization||'';const t=h.startsWith('Bearer ')?h.slice(7):'';const claims=jwt.verify(t,process.env.JWT_SECRET,{issuer:'unified-learning-platform'});const current=await q('SELECT u.id,u.role,u.school_id,u.is_active,u.must_change_password,u.grade,u.section,s.status AS school_status FROM users u LEFT JOIN schools s ON s.id=u.school_id WHERE u.id=$1',[claims.sub]);if(!current.rowCount||!current.rows[0].is_active||current.rows[0].role!==claims.role||current.rows[0].school_id!==claims.school_id)return res.status(401).json({error:'account_inactive_or_changed'});const user=current.rows[0];if(user.role!=='super_admin'&&user.school_status!=='active')return res.status(403).json({error:'school_suspended'});req.user={...claims,grade:user.grade||null,section:user.section||null,must_change_password:user.must_change_password};if(req.user.must_change_password&&!['/api/me','/api/auth/change-password'].includes(req.path))return res.status(403).json({error:'password_change_required'});next()}catch(e){if(e?.name==='JsonWebTokenError'||e?.name==='TokenExpiredError'||e?.name==='NotBeforeError')return res.status(401).json({error:'unauthorized'});console.error('authentication_lookup_failed',e);return res.status(503).json({error:'authentication_unavailable'})}}
 const allow=(...roles)=>(req,res,next)=>roles.includes(req.user.role)?next():res.status(403).json({error:'forbidden'});
+registerScienceLabRoutes(app,{auth,allow,q});
 function xmlEscape(value){return String(value??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&apos;');}
 function crc32(buffer){let crc=0xffffffff;for(const byte of buffer){crc^=byte;for(let bit=0;bit<8;bit++)crc=(crc>>>1)^((crc&1)?0xedb88320:0);}return (crc^0xffffffff)>>>0;}
 function makeXlsx(sheets){
