@@ -234,8 +234,8 @@ export function registerScienceLabRoutes(app, { auth, allow, q }) {
         JOIN school_academic_year_settings ay ON ay.school_id=s.school_id AND ay.academic_year=s.academic_year
         LEFT JOIN school_academic_terms term ON term.id=s.academic_term_id
           AND term.school_id=s.school_id AND term.academic_year=s.academic_year
-        WHERE a.id=$1 AND a.lesson_id=s.id AND a.school_id=$2 AND a.teacher_id=$3
-          AND s.teacher_id=$3 AND s.status='published' AND (s.academic_term_id IS NULL OR term.status='open')
+        WHERE a.id=$1 AND a.lesson_id=s.id AND a.school_id=$2 AND a.school_id=s.school_id
+          AND a.assignment_id=s.assignment_id AND a.teacher_id=$3 AND s.teacher_id=$3 AND s.status='published' AND (s.academic_term_id IS NULL OR term.status='open')
           AND jsonb_array_length(a.questions) BETWEEN 4 AND 8
         RETURNING a.id,a.status
       `, [req.params.id, req.user.school_id, req.user.sub]);
@@ -339,7 +339,6 @@ export function registerScienceLabRoutes(app, { auth, allow, q }) {
         FROM lab_attempts at
         JOIN lab_activities a ON a.id=at.activity_id AND a.school_id=at.school_id
         WHERE at.id=$1 AND at.student_id=$2 AND at.school_id=$3
-        FOR UPDATE
       `, [req.params.id, req.user.sub, req.user.school_id]);
       if (!attempt.rowCount) return res.status(404).json({ error: 'lab_attempt_not_found' });
       if (attempt.rows[0].status !== 'in_progress') return res.status(409).json({ error: 'lab_attempt_already_completed' });
