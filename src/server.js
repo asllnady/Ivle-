@@ -421,13 +421,14 @@ app.post('/api/schools',auth,allow('super_admin'),async(req,res)=>{
  if(typeof name!=='string'||!name.trim())return res.status(400).json({error:'name_required'});
  const schoolName=name.trim();
  const requestedType=typeof req.body?.school_type==='string'?req.body.school_type:'annex';
- const hasCustomStages=Array.isArray(req.body?.stages)&&req.body.stages.length>0;
- const schoolType=hasCustomStages?'custom':requestedType;
+ const hasConfiguredStages=Array.isArray(req.body?.stages)&&req.body.stages.length>0;
+ const schoolType=requestedType;
  if(!['annex','kindergarten','custom'].includes(schoolType))return res.status(400).json({error:'invalid_school_type'});
- if(schoolType==='custom'&&!hasCustomStages)return res.status(400).json({error:'custom_academic_structure_required'});
+ if(schoolType==='custom'&&!hasConfiguredStages)return res.status(400).json({error:'custom_academic_structure_required'});
+ if(schoolType==='annex'&&hasConfiguredStages)return res.status(400).json({error:'annex_has_single_default_unit'});
  let stages;
  try{
-  stages=cleanAcademicStages(hasCustomStages?req.body.stages:[
+  stages=cleanAcademicStages(hasConfiguredStages?req.body.stages:[
    {name:schoolType==='kindergarten'?'روضة أطفال':'ملحق دراسي',grades:['الوحدة الدراسية']}
   ]);
  }catch(e){return res.status(400).json({error:e.message});}
