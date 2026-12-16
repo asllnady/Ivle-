@@ -526,13 +526,14 @@ app.patch('/api/super-admin/academic-term-templates/:id',auth,allow('super_admin
  const client=await pool.connect();
  try{
   await client.query('BEGIN');
-  const current=await client.query('SELECT id,term_order FROM academic_term_templates WHERE id=$1 FOR UPDATE',[req.params.id]);
-  if(!current.rowCount){await client.query('ROLLBACK');return res.status(404).json({error:'academic_term_template_not_found'});}
-  if(order!==null&&order!==current.rows[0].term_order){
+  const locked=await client.query('SELECT id,term_order FROM academic_term_templates ORDER BY id FOR UPDATE');
+  const current=locked.rows.find(row=>row.id===req.params.id);
+  if(!current){await client.query('ROLLBACK');return res.status(404).json({error:'academic_term_template_not_found'});}
+  if(order!==null&&order!==current.term_order){
    await client.query('SET CONSTRAINTS uq_academic_term_templates_order DEFERRED');
-   const conflict=await client.query('SELECT id FROM academic_term_templates WHERE term_order=$1 AND id<>$2 FOR UPDATE',[order,req.params.id]);
-   if(conflict.rowCount){
-    await client.query('UPDATE academic_term_templates SET term_order=$1,updated_at=now() WHERE id=$2',[current.rows[0].term_order,conflict.rows[0].id]);
+   const conflict=locked.rows.find(row=>row.id!==req.params.id&&row.term_order===order);
+   if(conflict){
+    await client.query('UPDATE academic_term_templates SET term_order=$1,updated_at=now() WHERE id=$2',[current.term_order,conflict.id]);
    }
   }
   const saved=await client.query(`UPDATE academic_term_templates SET name=COALESCE($1,name),term_order=COALESCE($2,term_order),is_active=COALESCE($3,is_active),updated_at=now() WHERE id=$4 RETURNING id,name,term_order,is_active,updated_at`,[name,order,active,req.params.id]);
