@@ -420,8 +420,9 @@ app.post('/api/schools',auth,allow('super_admin'),async(req,res)=>{
  const {name,admin_full_name,admin_login_id}=req.body||{};
  if(typeof name!=='string'||!name.trim())return res.status(400).json({error:'name_required'});
  const schoolName=name.trim();
- const requestedType=typeof req.body?.school_type==='string'?req.body.school_type:'annex';
  const hasConfiguredStages=Array.isArray(req.body?.stages)&&req.body.stages.length>0;
+ const hasExplicitSchoolType=typeof req.body?.school_type==='string';
+ const requestedType=hasExplicitSchoolType?req.body.school_type:(hasConfiguredStages?'custom':'annex');
  const schoolType=requestedType;
  if(!['annex','kindergarten','custom'].includes(schoolType))return res.status(400).json({error:'invalid_school_type'});
  if(schoolType==='custom'&&!hasConfiguredStages)return res.status(400).json({error:'custom_academic_structure_required'});
