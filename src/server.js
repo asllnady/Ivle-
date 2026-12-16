@@ -420,14 +420,16 @@ app.post('/api/schools',auth,allow('super_admin'),async(req,res)=>{
  const {name,admin_full_name,admin_login_id}=req.body||{};
  if(typeof name!=='string'||!name.trim())return res.status(400).json({error:'name_required'});
  const schoolName=name.trim();
- const requestedType=typeof req.body?.school_type==='string'?req.body.school_type:'annex';
- const hasCustomStages=Array.isArray(req.body?.stages)&&req.body.stages.length>0;
- const schoolType=hasCustomStages?'custom':requestedType;
+ const hasConfiguredStages=Array.isArray(req.body?.stages)&&req.body.stages.length>0;
+ const hasExplicitSchoolType=typeof req.body?.school_type==='string';
+ const requestedType=hasExplicitSchoolType?req.body.school_type:(hasConfiguredStages?'custom':'annex');
+ const schoolType=requestedType;
  if(!['annex','kindergarten','custom'].includes(schoolType))return res.status(400).json({error:'invalid_school_type'});
- if(schoolType==='custom'&&!hasCustomStages)return res.status(400).json({error:'custom_academic_structure_required'});
+ if(schoolType==='custom'&&!hasConfiguredStages)return res.status(400).json({error:'custom_academic_structure_required'});
+ if(schoolType==='annex'&&hasConfiguredStages)return res.status(400).json({error:'annex_has_single_default_unit'});
  let stages;
  try{
-  stages=cleanAcademicStages(hasCustomStages?req.body.stages:[
+  stages=cleanAcademicStages(hasConfiguredStages?req.body.stages:[
    {name:schoolType==='kindergarten'?'روضة أطفال':'ملحق دراسي',grades:['الوحدة الدراسية']}
   ]);
  }catch(e){return res.status(400).json({error:e.message});}
@@ -622,6 +624,7 @@ async function persistAcademicStages(client,schoolId,stages){
   }
  }
 }
+app.get('/api/super-admin/schools/:id/academic-structure',auth,allow('super_admin'),async(req,res)=>{const school=await q('SELECT id,school_type FROM schools WHERE id=$1',[req.params.id]);if(!school.rowCount)return res.status(404).json({error:'school_not_found'});const r=await q(`SELECT s.id AS stage_id,s.name AS stage_name,s.position AS stage_position,g.id AS grade_id,g.name AS grade_name,g.position AS grade_position FROM school_academic_stages s LEFT JOIN school_grade_levels g ON g.stage_id=s.id AND g.school_id=s.school_id AND g.is_active=true WHERE s.school_id=$1 AND s.is_active=true ORDER BY s.position,s.name,g.position,g.name`,[req.params.id]);const stages=[];for(const row of r.rows){let stage=stages.find(x=>x.id===row.stage_id);if(!stage){stage={id:row.stage_id,name:row.stage_name,position:row.stage_position,grades:[]};stages.push(stage);}if(row.grade_id)stage.grades.push({id:row.grade_id,name:row.grade_name,position:row.grade_position});}res.json({school_id:school.rows[0].id,school_type:school.rows[0].school_type,stages});});
 app.get('/api/admin/academic-structure',auth,allow('school_admin'),async(req,res)=>{const r=await q(`SELECT s.id AS stage_id,s.name AS stage_name,s.position AS stage_position,g.id AS grade_id,g.name AS grade_name,g.position AS grade_position FROM school_academic_stages s LEFT JOIN school_grade_levels g ON g.stage_id=s.id AND g.school_id=s.school_id AND g.is_active=true WHERE s.school_id=$1 AND s.is_active=true ORDER BY s.position,s.name,g.position,g.name`,[req.user.school_id]);const stages=[];for(const row of r.rows){let stage=stages.find(x=>x.id===row.stage_id);if(!stage){stage={id:row.stage_id,name:row.stage_name,position:row.stage_position,grades:[]};stages.push(stage);}if(row.grade_id)stage.grades.push({id:row.grade_id,name:row.grade_name,position:row.grade_position});}res.json({stages});});
 app.put('/api/admin/academic-structure',auth,allow('super_admin'),async(req,res)=>{
  const schoolId=typeof req.body?.school_id==='string'?req.body.school_id.trim():'';
@@ -631,8 +634,12 @@ app.put('/api/admin/academic-structure',auth,allow('super_admin'),async(req,res)
  const client=await pool.connect();
  try{
   await client.query('BEGIN');
-  const school=await client.query('SELECT id FROM schools WHERE id=$1 FOR UPDATE',[schoolId]);
+  const school=await client.query('SELECT id,school_type FROM schools WHERE id=$1 FOR UPDATE',[schoolId]);
   if(!school.rowCount){await client.query('ROLLBACK');return res.status(404).json({error:'school_not_found'});}
+  if(school.rows[0].school_type==='annex'){
+   await client.query('ROLLBACK');
+   return res.status(409).json({error:'annex_structure_locked'});
+  }
   await persistAcademicStages(client,schoolId,clean);
   await client.query('COMMIT');
   const result=await q(`SELECT s.id AS stage_id,s.name AS stage_name,s.position AS stage_position,g.id AS grade_id,g.name AS grade_name,g.position AS grade_position FROM school_academic_stages s LEFT JOIN school_grade_levels g ON g.stage_id=s.id AND g.school_id=s.school_id AND g.is_active=true WHERE s.school_id=$1 AND s.is_active=true ORDER BY s.position,s.name,g.position,g.name`,[schoolId]);

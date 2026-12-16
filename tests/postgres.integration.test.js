@@ -39,8 +39,8 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     );
     return r.rows[0];
   };
-  const addSchool = async (name) => {
-    const r = await pool.query('INSERT INTO schools(name) VALUES($1) RETURNING id', [name]);
+  const addSchool = async (name, schoolType = 'custom') => {
+    const r = await pool.query('INSERT INTO schools(name,school_type) VALUES($1,$2) RETURNING id', [name, schoolType]);
     await pool.query("INSERT INTO school_academic_year_settings(school_id,academic_year) VALUES($1,'2026-2027')", [r.rows[0].id]);
     createdSchoolIds.push(r.rows[0].id);
     return r.rows[0].id;
@@ -125,6 +125,15 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     createdSchoolIds.push(defaultAnnex.data.school.id);
     assert.equal(defaultAnnex.data.school.school_type, 'annex');
     assert.deepEqual(defaultAnnex.data.academic_structure.map(s => [s.name, s.grades]), [['ملحق دراسي', ['الوحدة الدراسية']]]);
+    const annexStructureEdit = await request('/api/admin/academic-structure', platformAdmin, 'PUT', {
+      school_id: defaultAnnex.data.school.id,
+      stages: [{ name: 'مرحلة مضافة', grades: ['صف مضاف'] }]
+    });
+    assert.equal(annexStructureEdit.status, 409, 'annex academic structure cannot be changed through the API');
+    assert.equal(annexStructureEdit.data.error, 'annex_structure_locked');
+    const unchangedAnnexStructure = await request('/api/super-admin/schools/' + defaultAnnex.data.school.id + '/academic-structure', platformAdmin);
+    assert.equal(unchangedAnnexStructure.status, 200);
+    assert.deepEqual(unchangedAnnexStructure.data.stages.map(s => [s.name, s.grades.map(g => g.name)]), [['ملحق دراسي', ['الوحدة الدراسية']]]);
     const kindergarten = await request('/api/schools', platformAdmin, 'POST', {
       name: 'Kindergarten ' + randomUUID(), school_type: 'kindergarten',
       admin_full_name: 'Kindergarten Admin', admin_login_id: 'kindergarten-' + randomUUID()
@@ -133,6 +142,41 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     createdSchoolIds.push(kindergarten.data.school.id);
     assert.equal(kindergarten.data.school.school_type, 'kindergarten');
     assert.deepEqual(kindergarten.data.academic_structure.map(s => [s.name, s.grades]), [['روضة أطفال', ['الوحدة الدراسية']]]);
+    const configuredKindergarten = await request('/api/schools', platformAdmin, 'POST', {
+      name: 'Configured Kindergarten ' + randomUUID(), school_type: 'kindergarten',
+      admin_full_name: 'Configured Kindergarten Admin', admin_login_id: 'kindergarten-levels-' + randomUUID(),
+      stages: [{ name: 'المستوى الأول', grades: ['المجموعة أ', 'المجموعة ب'] }, { name: 'المستوى الثاني', grades: ['المجموعة ج'] }]
+    });
+    assert.equal(configuredKindergarten.status, 201, 'developer can configure kindergarten levels and groups');
+    createdSchoolIds.push(configuredKindergarten.data.school.id);
+    assert.equal(configuredKindergarten.data.school.school_type, 'kindergarten');
+    assert.deepEqual(configuredKindergarten.data.academic_structure.map(s => [s.name, s.grades]), [
+      ['المستوى الأول', ['المجموعة أ', 'المجموعة ب']], ['المستوى الثاني', ['المجموعة ج']]
+    ]);
+    const existingKindergartenStructure = await request('/api/super-admin/schools/' + configuredKindergarten.data.school.id + '/academic-structure', platformAdmin);
+    assert.equal(existingKindergartenStructure.status, 200, 'super admin can load an existing school structure for editing');
+    assert.equal(existingKindergartenStructure.data.school_type, 'kindergarten');
+    assert.deepEqual(existingKindergartenStructure.data.stages.map(s => [s.name, s.grades.map(g => g.name)]), [
+      ['المستوى الأول', ['المجموعة أ', 'المجموعة ب']], ['المستوى الثاني', ['المجموعة ج']]
+    ]);
+    const updateKindergartenStructure = await request('/api/admin/academic-structure', platformAdmin, 'PUT', {
+      school_id: configuredKindergarten.data.school.id,
+      stages: [{ name: 'المستوى التمهيدي', grades: ['المجموعة الجديدة'] }, { name: 'المستوى المتقدم', grades: ['مجموعة المتقدم'] }]
+    });
+    assert.equal(updateKindergartenStructure.status, 200, 'super admin can update an existing kindergarten structure');
+    assert.deepEqual(updateKindergartenStructure.data.stages.map(s => [s.name, s.grades.map(g => g.name)]), [
+      ['المستوى التمهيدي', ['المجموعة الجديدة']], ['المستوى المتقدم', ['مجموعة المتقدم']]
+    ]);
+    const updatedKindergartenStructure = await request('/api/super-admin/schools/' + configuredKindergarten.data.school.id + '/academic-structure', platformAdmin);
+    assert.equal(updatedKindergartenStructure.data.school_type, 'kindergarten', 'editing preserves kindergarten school type');
+    assert.deepEqual(updatedKindergartenStructure.data.stages.map(s => [s.name, s.grades.map(g => g.name)]), [
+      ['المستوى التمهيدي', ['المجموعة الجديدة']], ['المستوى المتقدم', ['مجموعة المتقدم']]
+    ]);
+    const retiredKindergartenRows = await pool.query(
+      "SELECT (SELECT COUNT(*)::int FROM school_academic_stages WHERE school_id=$1 AND name IN ('المستوى الأول','المستوى الثاني') AND is_active=false) AS stages, (SELECT COUNT(*)::int FROM school_grade_levels WHERE school_id=$1 AND name IN ('المجموعة أ','المجموعة ب','المجموعة ج') AND is_active=false) AS groups",
+      [configuredKindergarten.data.school.id]
+    );
+    assert.deepEqual(retiredKindergartenRows.rows[0], { stages: 2, groups: 3 }, 'replaced kindergarten levels and groups are deactivated, not deleted');
     const customCreated = await request('/api/schools', platformAdmin, 'POST', {
       name: 'Custom School ' + randomUUID(), admin_full_name: 'Custom Admin', admin_login_id: 'custom-' + randomUUID(),
       stages: [{ name: 'Primary', grades: ['Grade 1', 'Grade 2'] }]
@@ -141,6 +185,24 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     createdSchoolIds.push(customCreated.data.school.id);
     assert.equal(customCreated.data.school.school_type, 'custom');
     assert.deepEqual(customCreated.data.academic_structure.map(s => [s.name, s.grades]), [['Primary', ['Grade 1', 'Grade 2']]]);
+    const updateCustomStructure = await request('/api/admin/academic-structure', platformAdmin, 'PUT', {
+      school_id: customCreated.data.school.id,
+      stages: [{ name: 'Preparatory', grades: ['Grade 7', 'Grade 8'] }, { name: 'Secondary', grades: ['Grade 10'] }]
+    });
+    assert.equal(updateCustomStructure.status, 200, 'super admin can update an existing custom school structure');
+    assert.deepEqual(updateCustomStructure.data.stages.map(s => [s.name, s.grades.map(g => g.name)]), [
+      ['Preparatory', ['Grade 7', 'Grade 8']], ['Secondary', ['Grade 10']]
+    ]);
+    const updatedCustomStructure = await request('/api/super-admin/schools/' + customCreated.data.school.id + '/academic-structure', platformAdmin);
+    assert.equal(updatedCustomStructure.data.school_type, 'custom', 'editing preserves custom school type');
+    assert.deepEqual(updatedCustomStructure.data.stages.map(s => [s.name, s.grades.map(g => g.name)]), [
+      ['Preparatory', ['Grade 7', 'Grade 8']], ['Secondary', ['Grade 10']]
+    ]);
+    const retiredCustomRows = await pool.query(
+      "SELECT (SELECT COUNT(*)::int FROM school_academic_stages WHERE school_id=$1 AND name='Primary' AND is_active=false) AS stages, (SELECT COUNT(*)::int FROM school_grade_levels WHERE school_id=$1 AND name IN ('Grade 1','Grade 2') AND is_active=false) AS grades",
+      [customCreated.data.school.id]
+    );
+    assert.deepEqual(retiredCustomRows.rows[0], { stages: 1, grades: 2 }, 'replaced custom stages and grades are deactivated, not deleted');
     const conversionSchoolId = customCreated.data.school.id;
     const conversionAdmin = await addUser(conversionSchoolId, 'Conversion Admin ' + randomUUID(), 'school_admin');
     const conversionTeacher = await addUser(conversionSchoolId, 'Conversion Teacher ' + randomUUID(), 'teacher');
@@ -179,7 +241,7 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     assert.equal(conversionPreview.status, 200, 'platform developer can preview conversion');
     assert.equal(conversionPreview.data.can_convert, true);
     assert.deepEqual(conversionPreview.data.counts, {
-      active_stages: 1, active_grades: 2, active_enrollments: 1, active_assignment_mappings: 1,
+      active_stages: 2, active_grades: 3, active_enrollments: 1, active_assignment_mappings: 1,
       books: 1, current_year_lessons: 1, unmatched_current_year_lessons: 0
     });
     const converted = await request('/api/schools/' + conversionSchoolId + '/convert', platformAdmin, 'POST', {
