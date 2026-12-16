@@ -68,3 +68,11 @@ test('teacher review and student lab activities are rendered inside lesson views
   assert.match(classroom, /تقريرك المختصر عن النشاط/);
   assert.match(classroom, /محاولة واحدة فقط/);
 });
+
+test('school retirement inventory preserves science lab activities and student reports', () => {
+  assert.match(server, /lab_activities la WHERE la\.lesson_id=ls\.id/);
+  assert.match(server, /lab_activities_retained/);
+  assert.match(server, /lab_attempts_retained/);
+  assert.match(server, /\['lab_activities', 'SELECT to_jsonb\(t\) AS row_json FROM lab_activities/);
+  assert.match(server, /\['lab_attempts', 'SELECT to_jsonb\(t\) AS row_json FROM lab_attempts/);
+});
