@@ -832,4 +832,52 @@ BEGIN
 END $academic_term_links$;
 CREATE INDEX IF NOT EXISTS idx_teacher_lessons_term ON teacher_lesson_sessions(school_id,academic_year,academic_term_id);
 CREATE INDEX IF NOT EXISTS idx_assessments_term ON assessments(school_id,academic_year,academic_term_id);
+
+-- Interactive science lab activities generated from teacher-authored lesson content.
+CREATE TABLE IF NOT EXISTS lab_ai_generation_usage (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+ school_id uuid NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+ teacher_id uuid NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+ usage_date date NOT NULL DEFAULT CURRENT_DATE,
+ requests integer NOT NULL DEFAULT 0 CHECK(requests BETWEEN 0 AND 100),
+ created_at timestamptz NOT NULL DEFAULT now(),
+ updated_at timestamptz NOT NULL DEFAULT now(),
+ UNIQUE(school_id,teacher_id,usage_date)
+);
+CREATE TABLE IF NOT EXISTS lab_activities (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+ school_id uuid NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+ lesson_id uuid NOT NULL REFERENCES teacher_lesson_sessions(id) ON DELETE CASCADE,
+ assignment_id uuid NOT NULL REFERENCES teacher_assignments(id) ON DELETE RESTRICT,
+ teacher_id uuid NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+ title text NOT NULL CHECK(length(trim(title)) BETWEEN 2 AND 120),
+ instructions text NOT NULL CHECK(length(trim(instructions)) BETWEEN 10 AND 4000),
+ questions jsonb NOT NULL CHECK(jsonb_typeof(questions)='array' AND jsonb_array_length(questions) BETWEEN 4 AND 8),
+ ai_model text NOT NULL,
+ status text NOT NULL DEFAULT 'draft' CHECK(status IN ('draft','published')),
+ created_at timestamptz NOT NULL DEFAULT now(),
+ updated_at timestamptz NOT NULL DEFAULT now(),
+ UNIQUE(id,school_id,lesson_id)
+);
+CREATE INDEX IF NOT EXISTS idx_lab_activities_lesson
+ ON lab_activities(school_id,lesson_id,teacher_id,status,created_at);
+CREATE TABLE IF NOT EXISTS lab_attempts (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+ activity_id uuid NOT NULL REFERENCES lab_activities(id) ON DELETE RESTRICT,
+ school_id uuid NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+ student_id uuid NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+ answers jsonb NOT NULL DEFAULT '[]'::jsonb CHECK(jsonb_typeof(answers)='array'),
+ status text NOT NULL DEFAULT 'in_progress' CHECK(status IN ('in_progress','completed')),
+ score integer CHECK(score IS NULL OR score >= 0),
+ max_score integer CHECK(max_score IS NULL OR max_score > 0),
+ student_report text NOT NULL DEFAULT '',
+ started_at timestamptz NOT NULL DEFAULT now(),
+ completed_at timestamptz,
+ created_at timestamptz NOT NULL DEFAULT now(),
+ UNIQUE(activity_id,student_id),
+ CHECK((status='in_progress' AND completed_at IS NULL) OR (status='completed' AND completed_at IS NOT NULL)),
+ CHECK(score IS NULL OR max_score IS NULL OR score <= max_score)
+);
+CREATE INDEX IF NOT EXISTS idx_lab_attempts_teacher_reports
+ ON lab_attempts(school_id,activity_id,status,completed_at DESC);
 `;
