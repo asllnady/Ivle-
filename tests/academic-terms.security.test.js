@@ -41,6 +41,10 @@ test('academic term templates are centrally managed by super admins and only act
   assert.match(list, /allow\('super_admin'\)/);
   assert.match(create, /allow\('super_admin'\)/);
   assert.match(update, /allow\('super_admin'\)/);
+  assert.match(update, /SET CONSTRAINTS uq_academic_term_templates_order DEFERRED/);
+  assert.match(update, /ORDER BY id FOR UPDATE/);
+  assert.match(update, /term_order=\$1.*WHERE id=\$2/);
+  assert.match(schema, /UNIQUE\(term_order\) DEFERRABLE INITIALLY IMMEDIATE/);
   assert.match(schoolTemplates, /is_active=true/);
   assert.match(schoolCreate, /academic_term_template_not_available/);
  });
