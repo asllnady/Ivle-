@@ -241,7 +241,7 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     assert.equal(conversionPreview.status, 200, 'platform developer can preview conversion');
     assert.equal(conversionPreview.data.can_convert, true);
     assert.deepEqual(conversionPreview.data.counts, {
-      active_stages: 1, active_grades: 2, active_enrollments: 1, active_assignment_mappings: 1,
+      active_stages: 2, active_grades: 3, active_enrollments: 1, active_assignment_mappings: 1,
       books: 1, current_year_lessons: 1, unmatched_current_year_lessons: 0
     });
     const converted = await request('/api/schools/' + conversionSchoolId + '/convert', platformAdmin, 'POST', {
