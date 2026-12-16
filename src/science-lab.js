@@ -278,7 +278,6 @@ export function registerScienceLabRoutes(app, { auth, allow, q }) {
   });
 
   app.post('/api/student/lab-activities/:id/start', auth, allow('student'), async (req, res) => {
-    const client = await q('SELECT 1').then(() => null).catch(() => null);
     try {
       const activityResult = await q(`
         SELECT a.id,a.school_id,a.questions,s.id AS lesson_id,s.academic_term_id,
