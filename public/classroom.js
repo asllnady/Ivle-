@@ -37,7 +37,28 @@ window.renderTeacherDashboard=async function(root){
  const key=function(a){return a.assignment_id+'|'+a.book_id+'|'+a.grade+'|'+(a.section||'')+'|'+(a.grade_level_id||'')+'|'+(a.academic_term_id||'');};
  const opts=assignments.map(function(a){return '<option value="'+esc(key(a))+'"'+(a.academic_term_id?'':' disabled')+'>'+esc(a.academic_year||'')+' — '+esc(a.subject)+' — '+esc(a.stage_name?a.stage_name+' / '+(a.grade_level_name||a.grade):a.grade)+(a.section?' · شعبة '+esc(a.section):'')+' — '+esc(a.book_title)+(a.academic_term_name?' · '+esc(a.academic_term_name):' · الإسناد بلا فصل؛ راجع الإدارة')+'</option>';}).join('');
  $('#lessonAssignment').innerHTML=opts;
- $('#teacherAssignments').innerHTML=assignments.map(function(a){return '<div class="item"><b>'+esc(a.subject)+' — '+esc(a.book_title)+'</b><p>السنة الدراسية: '+esc(a.academic_year||'غير محددة')+(a.academic_term_name?' · '+esc(a.academic_term_name):' · لم يحدد فصل')+'</p><p>'+esc(a.stage_name?a.stage_name+' — '+(a.grade_level_name||a.grade):a.grade)+(a.section?' · شعبة '+esc(a.section):'')+'</p></div>';}).join('')||'<p class="muted">لم تسند إليك مقررات بعد. راجع إدارة المدرسة.</p>';
+ const assignmentGroups=new Map();
+ assignments.forEach(function(a){
+  const subject=String(a.subject||'مقرر');
+  if(!assignmentGroups.has(subject))assignmentGroups.set(subject,[]);
+  assignmentGroups.get(subject).push(a);
+ });
+ $('#teacherAssignments').innerHTML=[...assignmentGroups.entries()].map(function(entry,index){
+  const subject=entry[0],rows=entry[1];
+  const details=rows.map(function(a){
+   const scope=a.stage_name?a.stage_name+' — '+(a.grade_level_name||a.grade):a.grade;
+   return '<div class="item"><b>'+esc(a.book_title||'الكتاب غير محدد')+'</b><p>'+esc(scope)+(a.section?' · شعبة '+esc(a.section):'')+'</p><p class="muted">'+esc(a.academic_year||'السنة غير محددة')+(a.academic_term_name?' · '+esc(a.academic_term_name):' · لم يحدد فصل')+'</p></div>';
+  }).join('');
+  return '<div class="item"><div class="row" style="justify-content:space-between;align-items:center"><b>'+esc(subject)+'</b><button type="button" class="secondary" data-assignment-group="'+index+'">عرض التكليفات ('+rows.length+')</button></div><div data-assignment-details="'+index+'" hidden>'+details+'</div></div>';
+ }).join('')||'<p class="muted">لم تسند إليك مقررات بعد. راجع إدارة المدرسة.</p>';
+ $('#teacherAssignments').querySelectorAll('[data-assignment-group]').forEach(function(button){
+  button.onclick=function(){
+   const details=$('#teacherAssignments').querySelector('[data-assignment-details="'+button.dataset.assignmentGroup+'"]');
+   if(!details)return;
+   details.hidden=!details.hidden;
+   button.textContent=(details.hidden?'عرض التكليفات (':'إخفاء التكليفات (')+details.children.length+')';
+  };
+ });
   let current=null;
  function renderNotes(notes){$('#lessonNotes').innerHTML=(notes||[]).map(function(n){return '<div class="item"><span class="badge">'+(n.visibility==='published'?'منشورة':'خاصة')+'</span><p>'+esc(n.content)+'</p><button type="button" class="danger noteDelete" data-id="'+esc(n.id)+'">حذف</button></div>';}).join('')||'<p class="muted">لا توجد ملاحظات بعد.</p>';$('#lessonNotes').querySelectorAll('.noteDelete').forEach(function(b){b.onclick=async function(){try{await api('/api/teacher/lessons/'+current.id+'/notes/'+b.dataset.id,{method:'DELETE'});await openLesson(current.id);}catch(x){showError(x);}};});}
  async function loadLabActivities(lessonId){
