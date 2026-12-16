@@ -149,7 +149,7 @@ window.renderAdminAssignments=async function(){
    if(!batches.size)throw Error('حدد صفاً واحداً على الأقل من مقرر واحد');
    await api('/api/teacher/assignments',{method:'POST',body:JSON.stringify({teacher_id:$('#assignTeacher').value,assignments:[...batches.values()]})});
    alert('تم إسناد المقررات والصفوف المحددة للمعلم دفعة واحدة');await refresh();
-  }catch(x){showError(x)}
+  }catch(x){if(x.message==='academic_term_unavailable')x.message='الفصل الأكاديمي المحدد غير متاح أو مغلق أو لا ينتمي إلى السنة الحالية.';showError(x)}
  };
  await refresh();
 };
