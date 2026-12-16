@@ -634,8 +634,12 @@ app.put('/api/admin/academic-structure',auth,allow('super_admin'),async(req,res)
  const client=await pool.connect();
  try{
   await client.query('BEGIN');
-  const school=await client.query('SELECT id FROM schools WHERE id=$1 FOR UPDATE',[schoolId]);
+  const school=await client.query('SELECT id,school_type FROM schools WHERE id=$1 FOR UPDATE',[schoolId]);
   if(!school.rowCount){await client.query('ROLLBACK');return res.status(404).json({error:'school_not_found'});}
+  if(school.rows[0].school_type==='annex'){
+   await client.query('ROLLBACK');
+   return res.status(409).json({error:'annex_structure_locked'});
+  }
   await persistAcademicStages(client,schoolId,clean);
   await client.query('COMMIT');
   const result=await q(`SELECT s.id AS stage_id,s.name AS stage_name,s.position AS stage_position,g.id AS grade_id,g.name AS grade_name,g.position AS grade_position FROM school_academic_stages s LEFT JOIN school_grade_levels g ON g.stage_id=s.id AND g.school_id=s.school_id AND g.is_active=true WHERE s.school_id=$1 AND s.is_active=true ORDER BY s.position,s.name,g.position,g.name`,[schoolId]);
