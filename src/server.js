@@ -516,9 +516,53 @@ app.get('/api/admin/academic-terms',auth,allow('school_admin'),async(req,res)=>{
   ORDER BY t.term_order,t.created_at,t.name`,[req.user.school_id,selectedYear]);
  res.json({academic_year:selectedYear,terms:rows.rows});
 });
-app.get('/api/admin/academic-terms/templates',auth,allow('school_admin'),(req,res)=>{
- res.json([{name:'الفصل الأول',term_order:1},{name:'الفصل الثاني',term_order:2}]);
+app.get('/api/super-admin/academic-term-templates',auth,allow('super_admin'),async(_req,res)=>{
+ const rows=await q('SELECT id,name,term_order,is_active,created_at,updated_at FROM academic_term_templates ORDER BY term_order,id');
+ res.json({templates:rows.rows});
 });
+app.post('/api/super-admin/academic-term-templates',auth,allow('super_admin'),async(req,res)=>{
+ const name=typeof req.body?.name==='string'?req.body.name.trim():'';
+ const order=Number(req.body?.term_order??1);
+ if(!name||name.length>80||!Number.isInteger(order)||order<1||order>20)return res.status(400).json({error:'invalid_academic_term_template'});
+ try{
+  const saved=await q('INSERT INTO academic_term_templates(name,term_order) VALUES($1,$2) RETURNING id,name,term_order,is_active',[name,order]);
+  res.status(201).json(saved.rows[0]);
+ }catch(e){if(e.code==='23505')return res.status(409).json({error:'academic_term_template_duplicate_name_or_order'});throw e;}
+});
+app.patch('/api/super-admin/academic-term-templates/:id',auth,allow('super_admin'),async(req,res)=>{
+ const name=typeof req.body?.name==='string'?req.body.name.trim():null;
+ const order=req.body?.term_order===undefined?null:Number(req.body.term_order);
+ const active=req.body?.is_active===undefined?null:req.body.is_active;
+ if(name!==null&&(!name||name.length>80))return res.status(400).json({error:'invalid_academic_term_template_name'});
+ if(order!==null&&(!Number.isInteger(order)||order<1||order>20))return res.status(400).json({error:'invalid_academic_term_template_order'});
+ if(active!==null&&typeof active!=='boolean')return res.status(400).json({error:'invalid_academic_term_template_status'});
+ const client=await pool.connect();
+ try{
+  await client.query('BEGIN');
+  const locked=await client.query('SELECT id,term_order FROM academic_term_templates ORDER BY id FOR UPDATE');
+  const current=locked.rows.find(row=>row.id===req.params.id);
+  if(!current){await client.query('ROLLBACK');return res.status(404).json({error:'academic_term_template_not_found'});}
+  if(order!==null&&order!==current.term_order){
+   await client.query('SET CONSTRAINTS uq_academic_term_templates_order DEFERRED');
+   const conflict=locked.rows.find(row=>row.id!==req.params.id&&row.term_order===order);
+   if(conflict){
+    await client.query('UPDATE academic_term_templates SET term_order=$1,updated_at=now() WHERE id=$2',[current.term_order,conflict.id]);
+   }
+  }
+  const saved=await client.query(`UPDATE academic_term_templates SET name=COALESCE($1,name),term_order=COALESCE($2,term_order),is_active=COALESCE($3,is_active),updated_at=now() WHERE id=$4 RETURNING id,name,term_order,is_active,updated_at`,[name,order,active,req.params.id]);
+  await client.query('COMMIT');
+  res.json(saved.rows[0]);
+ }catch(e){
+  await client.query('ROLLBACK').catch(()=>{});
+  if(e.code==='23505')return res.status(409).json({error:'academic_term_template_duplicate_name_or_order'});
+  throw e;
+ }finally{client.release();}
+});
+app.get('/api/admin/academic-terms/templates',auth,allow('school_admin'),async(_req,res)=>{
+ const rows=await q('SELECT name,term_order FROM academic_term_templates WHERE is_active=true ORDER BY term_order,id');
+ res.json(rows.rows);
+});
+
 app.post('/api/admin/academic-terms',auth,allow('school_admin'),async(req,res)=>{
  const name=typeof req.body?.name==='string'?req.body.name.trim():'';
  const order=Number(req.body?.term_order??1);
