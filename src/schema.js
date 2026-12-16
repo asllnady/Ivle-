@@ -820,8 +820,12 @@ BEGIN
  END IF;
 END $academic_template_order$;
 INSERT INTO academic_term_templates(name,term_order,is_active)
-VALUES ('الفصل الأول',1,true),('الفصل الثاني',2,true)
-ON CONFLICT DO NOTHING;
+SELECT seed.name,seed.term_order,true
+FROM (VALUES ('الفصل الأول',1),('الفصل الثاني',2)) AS seed(name,term_order)
+WHERE NOT EXISTS (
+ SELECT 1 FROM academic_term_templates existing
+ WHERE existing.name=seed.name OR existing.term_order=seed.term_order
+);
 
 -- School-owned academic terms. Terms are manually managed and closed by the school.
 CREATE TABLE IF NOT EXISTS school_academic_terms (
