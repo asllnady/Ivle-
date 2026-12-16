@@ -159,6 +159,24 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     assert.deepEqual(existingKindergartenStructure.data.stages.map(s => [s.name, s.grades.map(g => g.name)]), [
       ['المستوى الأول', ['المجموعة أ', 'المجموعة ب']], ['المستوى الثاني', ['المجموعة ج']]
     ]);
+    const updateKindergartenStructure = await request('/api/admin/academic-structure', platformAdmin, 'PUT', {
+      school_id: configuredKindergarten.data.school.id,
+      stages: [{ name: 'المستوى التمهيدي', grades: ['المجموعة الجديدة'] }, { name: 'المستوى المتقدم', grades: ['مجموعة المتقدم'] }]
+    });
+    assert.equal(updateKindergartenStructure.status, 200, 'super admin can update an existing kindergarten structure');
+    assert.deepEqual(updateKindergartenStructure.data.stages.map(s => [s.name, s.grades.map(g => g.name)]), [
+      ['المستوى التمهيدي', ['المجموعة الجديدة']], ['المستوى المتقدم', ['مجموعة المتقدم']]
+    ]);
+    const updatedKindergartenStructure = await request('/api/super-admin/schools/' + configuredKindergarten.data.school.id + '/academic-structure', platformAdmin);
+    assert.equal(updatedKindergartenStructure.data.school_type, 'kindergarten', 'editing preserves kindergarten school type');
+    assert.deepEqual(updatedKindergartenStructure.data.stages.map(s => [s.name, s.grades.map(g => g.name)]), [
+      ['المستوى التمهيدي', ['المجموعة الجديدة']], ['المستوى المتقدم', ['مجموعة المتقدم']]
+    ]);
+    const retiredKindergartenRows = await pool.query(
+      "SELECT (SELECT COUNT(*)::int FROM school_academic_stages WHERE school_id=$1 AND name IN ('المستوى الأول','المستوى الثاني') AND is_active=false) AS stages, (SELECT COUNT(*)::int FROM school_grade_levels WHERE school_id=$1 AND name IN ('المجموعة أ','المجموعة ب','المجموعة ج') AND is_active=false) AS groups",
+      [configuredKindergarten.data.school.id]
+    );
+    assert.deepEqual(retiredKindergartenRows.rows[0], { stages: 2, groups: 3 }, 'replaced kindergarten levels and groups are deactivated, not deleted');
     const customCreated = await request('/api/schools', platformAdmin, 'POST', {
       name: 'Custom School ' + randomUUID(), admin_full_name: 'Custom Admin', admin_login_id: 'custom-' + randomUUID(),
       stages: [{ name: 'Primary', grades: ['Grade 1', 'Grade 2'] }]
@@ -167,6 +185,24 @@ test('PostgreSQL integration: schools, sections, lessons, messaging and homework
     createdSchoolIds.push(customCreated.data.school.id);
     assert.equal(customCreated.data.school.school_type, 'custom');
     assert.deepEqual(customCreated.data.academic_structure.map(s => [s.name, s.grades]), [['Primary', ['Grade 1', 'Grade 2']]]);
+    const updateCustomStructure = await request('/api/admin/academic-structure', platformAdmin, 'PUT', {
+      school_id: customCreated.data.school.id,
+      stages: [{ name: 'Preparatory', grades: ['Grade 7', 'Grade 8'] }, { name: 'Secondary', grades: ['Grade 10'] }]
+    });
+    assert.equal(updateCustomStructure.status, 200, 'super admin can update an existing custom school structure');
+    assert.deepEqual(updateCustomStructure.data.stages.map(s => [s.name, s.grades.map(g => g.name)]), [
+      ['Preparatory', ['Grade 7', 'Grade 8']], ['Secondary', ['Grade 10']]
+    ]);
+    const updatedCustomStructure = await request('/api/super-admin/schools/' + customCreated.data.school.id + '/academic-structure', platformAdmin);
+    assert.equal(updatedCustomStructure.data.school_type, 'custom', 'editing preserves custom school type');
+    assert.deepEqual(updatedCustomStructure.data.stages.map(s => [s.name, s.grades.map(g => g.name)]), [
+      ['Preparatory', ['Grade 7', 'Grade 8']], ['Secondary', ['Grade 10']]
+    ]);
+    const retiredCustomRows = await pool.query(
+      "SELECT (SELECT COUNT(*)::int FROM school_academic_stages WHERE school_id=$1 AND name='Primary' AND is_active=false) AS stages, (SELECT COUNT(*)::int FROM school_grade_levels WHERE school_id=$1 AND name IN ('Grade 1','Grade 2') AND is_active=false) AS grades",
+      [customCreated.data.school.id]
+    );
+    assert.deepEqual(retiredCustomRows.rows[0], { stages: 1, grades: 2 }, 'replaced custom stages and grades are deactivated, not deleted');
     const conversionSchoolId = customCreated.data.school.id;
     const conversionAdmin = await addUser(conversionSchoolId, 'Conversion Admin ' + randomUUID(), 'school_admin');
     const conversionTeacher = await addUser(conversionSchoolId, 'Conversion Teacher ' + randomUUID(), 'teacher');
