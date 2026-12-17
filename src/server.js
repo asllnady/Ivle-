@@ -481,11 +481,17 @@ app.post('/api/users',auth,allow('super_admin','school_admin'),async(req,res)=>{
  }catch(e){await client.query('ROLLBACK');res.status(409).json({error:'login_id_already_exists_or_invalid'});}finally{client.release();}
 });
 app.post('/api/users/import-csv',auth,allow('school_admin'),async(req,res)=>{
- const {csv,role='student'}=req.body||{};
+ const {csv,rows:inputRows,role='student'}=req.body||{};
  if(!['student','teacher'].includes(role))return res.status(400).json({error:'invalid_import_role'});
- if(typeof csv!=='string'||!csv.trim())return res.status(400).json({error:'csv_required'});
- const lines=csv.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
- const rows=lines.slice(1).map(line=>{const [full_name,login_id,grade,section,stage_name]=line.split(',').map(x=>x.trim());return {full_name,login_id,grade,section,stage_name};}).filter(x=>x.full_name&&x.login_id);
+ let rows=[];
+ if(Array.isArray(inputRows)){
+  if(inputRows.length>2000)return res.status(400).json({error:'import_limit_exceeded'});
+  rows=inputRows.map(row=>({full_name:String(row?.full_name??'').trim(),login_id:String(row?.login_id??'').trim(),grade:String(row?.grade??'').trim(),section:String(row?.section??'').trim(),stage_name:String(row?.stage_name??'').trim()})).filter(row=>row.full_name&&row.login_id);
+  if(rows.some(row=>row.full_name.length>200||row.login_id.length>120||row.grade.length>100||row.section.length>100||row.stage_name.length>100))return res.status(400).json({error:'import_field_too_long'});
+ }else if(typeof csv==='string'&&csv.trim()){
+  const lines=csv.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
+  rows=lines.slice(1).map(line=>{const [full_name,login_id,grade,section,stage_name]=line.split(',').map(x=>x.trim());return {full_name,login_id,grade,section,stage_name};}).filter(x=>x.full_name&&x.login_id);
+ }else return res.status(400).json({error:'import_file_or_rows_required'});
  if(!rows.length)return res.status(400).json({error:'no_valid_rows'});
  const yearResult=role==='student'?await q('SELECT academic_year FROM school_academic_year_settings WHERE school_id=$1',[req.user.school_id]):{rows:[]};
  const schoolResult=await q('SELECT name FROM schools WHERE id=$1',[req.user.school_id]);
