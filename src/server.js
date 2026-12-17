@@ -481,27 +481,31 @@ app.post('/api/users',auth,allow('super_admin','school_admin'),async(req,res)=>{
  }catch(e){await client.query('ROLLBACK');res.status(409).json({error:'login_id_already_exists_or_invalid'});}finally{client.release();}
 });
 app.post('/api/users/import-csv',auth,allow('school_admin'),async(req,res)=>{
- const {csv}=req.body||{};if(typeof csv!=='string'||!csv.trim())return res.status(400).json({error:'csv_required'});
+ const {csv,role='student'}=req.body||{};
+ if(!['student','teacher'].includes(role))return res.status(400).json({error:'invalid_import_role'});
+ if(typeof csv!=='string'||!csv.trim())return res.status(400).json({error:'csv_required'});
  const lines=csv.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
  const rows=lines.slice(1).map(line=>{const [full_name,login_id,grade,section,stage_name]=line.split(',').map(x=>x.trim());return {full_name,login_id,grade,section,stage_name};}).filter(x=>x.full_name&&x.login_id);
- const yearResult=await q('SELECT academic_year FROM school_academic_year_settings WHERE school_id=$1',[req.user.school_id]);
+ if(!rows.length)return res.status(400).json({error:'no_valid_rows'});
+ const yearResult=role==='student'?await q('SELECT academic_year FROM school_academic_year_settings WHERE school_id=$1',[req.user.school_id]):{rows:[]};
  const currentAcademicYear=yearResult.rows[0]?.academic_year||'2026-2027',created=[],failed=[];
  for(const row of rows){
   const temporary_pin=pin(),hash=await bcrypt.hash(temporary_pin,12),client=await pool.connect();
   try{
    await client.query('BEGIN');let level=null;
-   if(row.grade){
+   if(role==='student'&&row.grade){
     const levels=await client.query(`SELECT g.id,g.name,s.name AS stage_name FROM school_grade_levels g JOIN school_academic_stages s ON s.id=g.stage_id AND s.school_id=g.school_id WHERE g.school_id=$1 AND lower(trim(g.name))=lower(trim($2)) AND ($3::text IS NULL OR lower(trim(s.name))=lower(trim($3))) AND g.is_active=true AND s.is_active=true`,[req.user.school_id,row.grade,row.stage_name||null]);
     if(levels.rowCount>1)throw Object.assign(new Error('stage_required_for_repeated_grade'),{code:'AMBIGUOUS_GRADE'});
     if(levels.rowCount===1)level=levels.rows[0];
    }
-   const r=await client.query("INSERT INTO users(school_id,full_name,login_id,password_hash,role,grade,section,must_change_password) VALUES($1,$2,$3,$4,'student',$5,$6,true) RETURNING id,full_name,login_id,grade,section",[req.user.school_id,row.full_name,row.login_id,hash,row.grade||null,row.section||null]);
-   if(row.grade)await client.query('INSERT INTO enrollments(school_id,student_id,grade,section,academic_year,status,stage_name,grade_level_id) VALUES($1,$2,$3,$4,$5,\'active\',$6,$7)',[req.user.school_id,r.rows[0].id,row.grade,row.section||null,currentAcademicYear,level?.stage_name||null,level?.id||null]);
+   const grade=role==='student'?(row.grade||null):null,section=role==='student'?(row.section||null):null;
+   const r=await client.query("INSERT INTO users(school_id,full_name,login_id,password_hash,role,grade,section,must_change_password) VALUES($1,$2,$3,$4,$5,$6,$7,true) RETURNING id,full_name,login_id,role,grade,section",[req.user.school_id,row.full_name,row.login_id,hash,role,grade,section]);
+   if(role==='student'&&row.grade)await client.query('INSERT INTO enrollments(school_id,student_id,grade,section,academic_year,status,stage_name,grade_level_id) VALUES($1,$2,$3,$4,$5,\'active\',$6,$7)',[req.user.school_id,r.rows[0].id,row.grade,row.section||null,currentAcademicYear,level?.stage_name||null,level?.id||null]);
    await client.query('COMMIT');created.push({...r.rows[0],temporary_pin});
   }catch(e){await client.query('ROLLBACK');failed.push({login_id:row.login_id,reason:e.code==='AMBIGUOUS_GRADE'?'stage_required_for_repeated_grade':'duplicate_or_invalid'});}
   finally{client.release();}
  }
- res.status(201).json({created,failed,created_count:created.length,failed_count:failed.length});
+ res.status(201).json({role,created,failed,created_count:created.length,failed_count:failed.length});
 });
 app.get('/api/admin/academic-year',auth,allow('school_admin'),async(req,res)=>{const r=await q('SELECT academic_year,updated_at FROM school_academic_year_settings WHERE school_id=$1',[req.user.school_id]);if(!r.rowCount)return res.status(404).json({error:'academic_year_not_configured'});res.json(r.rows[0]);});
 app.put('/api/admin/academic-year',auth,allow('school_admin'),async(req,res)=>{const year=typeof req.body?.academic_year==='string'?req.body.academic_year.trim():'';const m=year.match(/^(\d{4})-(\d{4})$/);if(!m||Number(m[2])!==Number(m[1])+1)return res.status(400).json({error:'invalid_academic_year'});const client=await pool.connect();try{await client.query('BEGIN');const pending=await client.query("SELECT COUNT(*)::int AS count FROM enrollments WHERE school_id=$1 AND status='active' AND academic_year<>$2",[req.user.school_id,year]);if(pending.rows[0].count>0){await client.query('ROLLBACK');return res.status(409).json({error:'students_need_year_transition',remaining_count:pending.rows[0].count});}const saved=await client.query("INSERT INTO school_academic_year_settings(school_id,academic_year,updated_by,updated_at) VALUES($1,$2,$3,now()) ON CONFLICT(school_id) DO UPDATE SET academic_year=EXCLUDED.academic_year,updated_by=EXCLUDED.updated_by,updated_at=now() RETURNING academic_year,updated_at",[req.user.school_id,year,req.user.sub]);await client.query('COMMIT');res.json(saved.rows[0]);}catch(e){await client.query('ROLLBACK');console.error(e);res.status(500).json({error:'academic_year_update_failed'});}finally{client.release();}});
